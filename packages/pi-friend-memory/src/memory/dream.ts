@@ -151,7 +151,8 @@ export async function runDreamModel(
   const response = await runNestedModel(ctx, model, {
     systemPrompt,
     userContent: buildDreamPrompt(shortlist, maxNodes),
-    maxTokens: 2_000,
+    // Reasoning-mandatory budget: thinking bills against this cap. (Was 2,000.)
+    maxTokens: 4_000,
     timeoutMs,
     label: "dreaming",
     reportWarning,

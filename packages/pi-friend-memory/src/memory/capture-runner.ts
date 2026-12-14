@@ -72,7 +72,11 @@ export async function runCaptureModel(
       config.maxCandidates,
       speakerHint,
     ),
-    maxTokens: 2_000,
+    // 2026-12-14: endpoints that mandate reasoning bill thinking tokens
+    // against this budget, so a reply cap below ~4,000 can be spent entirely
+    // on thinking, returning an empty or truncated reply. Aria's ruling:
+    // 4,000 minimum on every pass. (Was 2,000.)
+    maxTokens: 4_000,
     timeoutMs,
     label: "auto-capture",
     reportWarning,
@@ -202,7 +206,9 @@ async function retryCandidateTypes(
     reply = await runNestedModel(ctx, model, {
       systemPrompt: CAPTURE_TYPE_RETRY_SYSTEM_PROMPT,
       userContent: buildTypeRetryPrompt(refusals),
-      maxTokens: 300,
+      // Same reasoning-mandatory budget as the main capture: 300 left no room
+      // for thinking. (Was 300.)
+      maxTokens: 4_000,
       timeoutMs: config.timeoutMs ?? CAPTURE_TIMEOUT_MS,
       label: "capture type retry",
       reportWarning,
@@ -439,7 +445,8 @@ export function createCaptureRepairer(
     const response = await runNestedModel(ctx, model, {
       systemPrompt: CAPTURE_REPAIR_SYSTEM_PROMPT,
       userContent: buildRepairPrompt(rejected),
-      maxTokens: 2_000,
+      // Reasoning-mandatory budget, same as the main capture. (Was 2,000.)
+      maxTokens: 4_000,
       timeoutMs: config.timeoutMs ?? CAPTURE_TIMEOUT_MS,
       label: "capture repair",
       reportWarning,
