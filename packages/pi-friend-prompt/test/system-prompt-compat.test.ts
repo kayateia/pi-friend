@@ -41,6 +41,7 @@ test("actual Pi prompt builder applies addendum and section rewrites", async () 
     options,
     {
       warnings: [],
+      messageChanges: [],
       changes: [
         {
           section: "addendum",

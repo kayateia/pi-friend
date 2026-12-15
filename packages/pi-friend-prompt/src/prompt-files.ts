@@ -13,10 +13,16 @@ import {
   PromptConfigError,
   type PromptChange,
   type PromptConfig,
+  type PromptMessageChange,
 } from "./config.ts";
 
 /** Prompt change with all file-backed source text already loaded. */
 export interface ResolvedPromptChange extends PromptChange {
+  sourceText: string;
+}
+
+/** User-message change with all file-backed source text already loaded. */
+export interface ResolvedPromptMessageChange extends PromptMessageChange {
   sourceText: string;
 }
 
@@ -29,6 +35,7 @@ export interface ResolvedPromptChange extends PromptChange {
  */
 export interface ResolvedPromptConfig {
   changes: ResolvedPromptChange[];
+  messageChanges: ResolvedPromptMessageChange[];
   warnings: string[];
 }
 
@@ -39,8 +46,14 @@ interface PromptFileRead {
 }
 
 /** Outcome of resolving one change, keeping warnings aligned with the order. */
-interface ResolvedChangeResult {
-  change?: ResolvedPromptChange;
+interface ResolvedChangeResult<T> {
+  change?: T;
+  warnings: string[];
+}
+
+/** Source text and warnings shared by prompt and message changes. */
+interface ResolvedSourceText {
+  sourceText?: string;
   warnings: string[];
 }
 
@@ -67,11 +80,26 @@ export async function resolvePromptConfig(
       ),
     ),
   );
+  const messageResults = await Promise.all(
+    config.messageChanges.map((change, index) =>
+      resolveMessageChange(
+        change,
+        `${config.configPath}: messages.user[${index}]`,
+        baseDirectory,
+      ),
+    ),
+  );
   return {
     changes: results.flatMap((result) =>
       result.change === undefined ? [] : [result.change],
     ),
-    warnings: results.flatMap((result) => result.warnings),
+    messageChanges: messageResults.flatMap((result) =>
+      result.change === undefined ? [] : [result.change],
+    ),
+    warnings: [
+      ...results.flatMap((result) => result.warnings),
+      ...messageResults.flatMap((result) => result.warnings),
+    ],
   };
 }
 
@@ -80,7 +108,39 @@ async function resolveChange(
   change: PromptChange,
   location: string,
   baseDirectory: string,
-): Promise<ResolvedChangeResult> {
+): Promise<ResolvedChangeResult<ResolvedPromptChange>> {
+  const resolved = await resolveSourceText(change, location, baseDirectory);
+  if (resolved.sourceText === undefined) {
+    return { warnings: resolved.warnings };
+  }
+  return {
+    change: { ...change, sourceText: resolved.sourceText },
+    warnings: resolved.warnings,
+  };
+}
+
+/** Resolves inline text and ordered files for one user-message change. */
+async function resolveMessageChange(
+  change: PromptMessageChange,
+  location: string,
+  baseDirectory: string,
+): Promise<ResolvedChangeResult<ResolvedPromptMessageChange>> {
+  const resolved = await resolveSourceText(change, location, baseDirectory);
+  if (resolved.sourceText === undefined) {
+    return { warnings: resolved.warnings };
+  }
+  return {
+    change: { ...change, sourceText: resolved.sourceText },
+    warnings: resolved.warnings,
+  };
+}
+
+/** Loads inline text and ordered files shared by both change kinds. */
+async function resolveSourceText(
+  change: { readonly text?: string; readonly files: readonly string[] },
+  location: string,
+  baseDirectory: string,
+): Promise<ResolvedSourceText> {
   const fileReads = await Promise.all(
     change.files.map((file, index) =>
       readPromptText(
@@ -115,13 +175,7 @@ async function resolveChange(
       `${location} resolved to empty prompt text.`,
     );
   }
-  return {
-    change: {
-      ...change,
-      sourceText,
-    },
-    warnings,
-  };
+  return { sourceText, warnings };
 }
 
 /**

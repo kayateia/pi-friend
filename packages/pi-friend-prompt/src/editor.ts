@@ -10,10 +10,19 @@ import type {
   BuildSystemPromptOptions,
   NormalizedBuildSystemPromptOptions,
 } from "@earendil-works/pi-coding-agent";
+import type { PromptAction } from "./config.ts";
 import type {
   ResolvedPromptChange,
   ResolvedPromptConfig,
 } from "./prompt-files.ts";
+
+/** Fields needed to apply one text operation to a target's content. */
+export interface TextChange {
+  action: PromptAction;
+  sourceText: string;
+  pattern?: string;
+  flags: string;
+}
 
 type SectionBuilder = (
   input: BuildSystemPromptOptions,
@@ -90,6 +99,7 @@ export function applyCustomPrompt(
     options,
     {
       warnings: [],
+      messageChanges: [],
       changes: [
         {
           section: "preamble",
@@ -162,12 +172,12 @@ function initialMissingSection(
 }
 
 /**
- * Applies source text to a whole section or each regular-expression match.
+ * Applies source text to a whole target or each regular-expression match.
  *
- * Whole-section prepend and append insert a blank line between prose blocks.
+ * Whole-target prepend and append insert a blank line between prose blocks.
  * Pattern operations use JavaScript replacement syntax directly.
  */
-function changeText(current: string, change: ResolvedPromptChange): string {
+export function changeText(current: string, change: TextChange): string {
   if (change.pattern === undefined) {
     if (change.action === "replace") {
       return change.sourceText;

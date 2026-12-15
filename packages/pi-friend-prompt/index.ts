@@ -14,7 +14,11 @@ import type {
 import { hasPromptEdits, loadPromptConfig } from "./src/config.ts";
 import { promptDebugLog } from "./src/debug-log.ts";
 import { applyPromptConfig } from "./src/editor.ts";
-import { resolvePromptConfig } from "./src/prompt-files.ts";
+import { applyMessageConfig } from "./src/message-editor.ts";
+import {
+  resolvePromptConfig,
+  type ResolvedPromptMessageChange,
+} from "./src/prompt-files.ts";
 import { loadSystemPromptApi } from "./src/system-prompt-compat.ts";
 import {
   analyzePromptDelivery,
@@ -28,14 +32,17 @@ interface PromptRunState {
 }
 
 /**
- * Registers configurable system-prompt editing.
+ * Registers configurable prompt editing for system prompt sections and user
+ * messages.
  *
  * The extension reads config and prompt files on every agent start so changes
  * become visible without restarting Pi. Failed builds are reported each time
- * and retried on the next request.
+ * and retried on the next request. Message changes are applied to each
+ * request-local context copy; the stored transcript is never modified.
  */
 export default function registerPiFriendPrompt(pi: ExtensionAPI): void {
   const promptRuns = new Map<string, PromptRunState>();
+  const messageRuns = new Map<string, ResolvedPromptMessageChange[]>();
 
   pi.on("before_agent_start", async (event, ctx) => {
     const sessionId = ctx.sessionManager.getSessionId();
@@ -45,6 +52,7 @@ export default function registerPiFriendPrompt(pi: ExtensionAPI): void {
     try {
       const config = await loadPromptConfig();
       if (!hasPromptEdits(config)) {
+        messageRuns.delete(sessionId);
         return;
       }
 
@@ -54,18 +62,25 @@ export default function registerPiFriendPrompt(pi: ExtensionAPI): void {
       for (const warning of resolvedConfig.warnings) {
         reportWarning(ctx, warning);
       }
-      const api = await loadSystemPromptApi();
-      const result = applyPromptConfig(
-        event.systemPromptOptions,
-        resolvedConfig,
-        api.buildSystemPromptSections,
-      );
-      promptRuns.set(sessionId, {
-        options: event.systemPromptOptions,
-        ...(result.narrative === undefined
-          ? {}
-          : { narrative: result.narrative }),
-      });
+      if (resolvedConfig.messageChanges.length > 0) {
+        messageRuns.set(sessionId, resolvedConfig.messageChanges);
+      } else {
+        messageRuns.delete(sessionId);
+      }
+      if (resolvedConfig.changes.length > 0) {
+        const api = await loadSystemPromptApi();
+        const result = applyPromptConfig(
+          event.systemPromptOptions,
+          resolvedConfig,
+          api.buildSystemPromptSections,
+        );
+        promptRuns.set(sessionId, {
+          options: event.systemPromptOptions,
+          ...(result.narrative === undefined
+            ? {}
+            : { narrative: result.narrative }),
+        });
+      }
     } catch (error) {
       promptDebugLog("prompt build failed", {
         sessionId,
@@ -73,6 +88,28 @@ export default function registerPiFriendPrompt(pi: ExtensionAPI): void {
         error: describeErrorForLog(error),
       });
       reportWarning(ctx, describeError(error));
+    }
+  });
+
+  pi.on("context", (event, ctx) => {
+    const changes = messageRuns.get(ctx.sessionManager.getSessionId());
+    if (changes === undefined || changes.length === 0) {
+      return;
+    }
+    try {
+      const messages = applyMessageConfig(event.messages, changes);
+      if (messages === event.messages) {
+        return;
+      }
+      return { messages };
+    } catch (error) {
+      promptDebugLog("message transform failed", {
+        sessionId: ctx.sessionManager.getSessionId(),
+        message: describeError(error),
+        error: describeErrorForLog(error),
+      });
+      reportWarning(ctx, describeError(error));
+      return;
     }
   });
 
@@ -98,11 +135,14 @@ export default function registerPiFriendPrompt(pi: ExtensionAPI): void {
   });
 
   pi.on("agent_settled", (_event, ctx) => {
-    promptRuns.delete(ctx.sessionManager.getSessionId());
+    const sessionId = ctx.sessionManager.getSessionId();
+    promptRuns.delete(sessionId);
+    messageRuns.delete(sessionId);
   });
 
   pi.on("session_shutdown", () => {
     promptRuns.clear();
+    messageRuns.clear();
   });
 }
 

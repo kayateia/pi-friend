@@ -62,3 +62,19 @@ prompt:
     # files:
     #   - addendum/global.md
     #   - addendum/project.md
+
+messages:
+  user:
+    # Append to the earliest user message in the conversation that the model sees.
+    - index: 1
+      action: append
+      text: |
+        Example user-message change. Replace this with the text to append.
+      # files:
+      #   - messages/annotation.md
+    # Indices may be a list, and several changes may edit the same message in order.
+    # - index: [0, -1]
+    #   action: replace
+    #   pattern: 'example'
+    #   flags: gi
+    #   text: replacement

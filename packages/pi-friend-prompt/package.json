@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "main": "index.ts",
-  "description": "Configurable system-prompt editing for the Pi coding agent.",
+  "description": "Configurable system-prompt and user-message editing for the Pi coding agent.",
   "keywords": [
     "pi",
     "pi-coding-agent",

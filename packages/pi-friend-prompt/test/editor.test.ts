@@ -47,6 +47,7 @@ test("repeated section changes apply in configuration order", () => {
     options,
     {
       warnings: [],
+      messageChanges: [],
       changes: [
         {
           section: "house_rules",
@@ -89,6 +90,7 @@ test("addendum prepend and append use the existing addendum", () => {
     options,
     {
       warnings: [],
+      messageChanges: [],
       changes: [
         {
           section: "addendum",
@@ -123,6 +125,7 @@ test("regex replacements support capture groups and global matches", () => {
     options,
     {
       warnings: [],
+      messageChanges: [],
       changes: [
         {
           section: "preamble",
@@ -146,6 +149,7 @@ test("a missing custom section must be created before it can be appended", () =>
   const before = JSON.parse(JSON.stringify(options)) as unknown;
   const config: ResolvedPromptConfig = {
     warnings: [],
+    messageChanges: [],
     changes: [
       {
         section: "preamble",
