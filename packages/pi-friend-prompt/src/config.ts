@@ -24,10 +24,21 @@ export interface PromptChange {
   flags: string;
 }
 
+/** One ordered change to a user message. */
+export interface PromptMessageChange {
+  indexes: number[];
+  action: PromptAction;
+  text?: string;
+  files: string[];
+  pattern?: string;
+  flags: string;
+}
+
 /** Prompt settings extracted from the shared pi-friend YAML file. */
 export interface PromptConfig {
   configPath: string;
   changes: PromptChange[];
+  messageChanges: PromptMessageChange[];
 }
 
 /** Inputs for alternate Pi agent directories or explicit config paths. */
@@ -72,22 +83,95 @@ export function parsePromptConfig(
     throw new PromptConfigError(`${configPath} must contain a YAML object.`);
   }
 
+  let changes: PromptChange[] = [];
   const prompt = document.prompt;
-  if (prompt === undefined) {
-    return emptyPromptConfig(configPath);
-  }
-  if (!Array.isArray(prompt)) {
-    throw new PromptConfigError(
-      `${configPath}: prompt must be a YAML list of changes.`,
+  if (prompt !== undefined) {
+    if (!Array.isArray(prompt)) {
+      throw new PromptConfigError(
+        `${configPath}: prompt must be a YAML list of changes.`,
+      );
+    }
+    changes = prompt.map((entry, index) =>
+      parseChange(entry, `${configPath}: prompt[${index}]`),
     );
   }
 
   return {
     configPath,
-    changes: prompt.map((entry, index) =>
-      parseChange(entry, `${configPath}: prompt[${index}]`),
-    ),
+    changes,
+    messageChanges: parseMessageChanges(document.messages, configPath),
   };
+}
+
+/** Parses the optional `messages` object, which currently holds only `user`. */
+function parseMessageChanges(
+  value: unknown,
+  configPath: string,
+): PromptMessageChange[] {
+  if (value === undefined) {
+    return [];
+  }
+  if (!isRecord(value)) {
+    throw new PromptConfigError(
+      `${configPath}: messages must be a YAML object.`,
+    );
+  }
+  for (const key of Object.keys(value)) {
+    if (key !== "user") {
+      throw new PromptConfigError(
+        `${configPath}: messages: unknown field "${key}".`,
+      );
+    }
+  }
+  const user = value.user;
+  if (user === undefined) {
+    return [];
+  }
+  if (!Array.isArray(user)) {
+    throw new PromptConfigError(
+      `${configPath}: messages.user must be a YAML list of changes.`,
+    );
+  }
+  return user.map((entry, index) =>
+    parseMessageChange(entry, `${configPath}: messages.user[${index}]`),
+  );
+}
+
+/** Parses and validates one ordered user-message change. */
+function parseMessageChange(value: unknown, location: string): PromptMessageChange {
+  if (!isRecord(value)) {
+    throw new PromptConfigError(`${location} must be a YAML object.`);
+  }
+  return {
+    indexes: parseIndexList(value.index, `${location}.index`),
+    ...parseChangeFields(value, location, new Set(["index"])),
+  };
+}
+
+/** Parses the required user-message index or list of indices. */
+function parseIndexList(value: unknown, location: string): number[] {
+  if (value === undefined) {
+    throw new PromptConfigError(`${location} is required.`);
+  }
+  if (typeof value === "number") {
+    if (!Number.isInteger(value)) {
+      throw new PromptConfigError(`${location} must be an integer.`);
+    }
+    return [value];
+  }
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new PromptConfigError(
+      `${location} must be an integer or a non-empty YAML list of integers.`,
+    );
+  }
+  return value.map((entry, index) => {
+    if (typeof entry !== "number" || !Number.isInteger(entry)) {
+      throw new PromptConfigError(
+        `${location}[${index}] must be an integer.`,
+      );
+    }
+    return entry;
+  });
 }
 
 /** Loads prompt configuration from the shared pi-friend YAML file. */
@@ -112,9 +196,9 @@ export async function loadPromptConfig(
   return parsePromptConfig(source, configPath);
 }
 
-/** Returns true when the configuration can change the system prompt. */
+/** Returns true when the configuration changes the prompt or a user message. */
 export function hasPromptEdits(config: PromptConfig): boolean {
-  return config.changes.length > 0;
+  return config.changes.length > 0 || config.messageChanges.length > 0;
 }
 
 /** Creates the no-op prompt configuration shape. */
@@ -122,6 +206,7 @@ function emptyPromptConfig(configPath: string): PromptConfig {
   return {
     configPath,
     changes: [],
+    messageChanges: [],
   };
 }
 
@@ -130,18 +215,7 @@ function parseChange(value: unknown, location: string): PromptChange {
   if (!isRecord(value)) {
     throw new PromptConfigError(`${location} must be a YAML object.`);
   }
-  for (const key of Object.keys(value)) {
-    if (
-      key !== "section" &&
-      key !== "action" &&
-      key !== "text" &&
-      key !== "files" &&
-      key !== "pattern" &&
-      key !== "flags"
-    ) {
-      throw new PromptConfigError(`${location}: unknown field "${key}".`);
-    }
-  }
+  const fields = parseChangeFields(value, location, new Set(["section"]));
 
   const section = requireNonEmptyString(value.section, `${location}.section`);
   if (
@@ -152,6 +226,36 @@ function parseChange(value: unknown, location: string): PromptChange {
     throw new PromptConfigError(
       `${location}.section "${section}" is not a valid section name.`,
     );
+  }
+
+  return {
+    section,
+    ...fields,
+  };
+}
+
+/** Validates and parses the fields shared by prompt and message changes. */
+type PromptChangeFields = Pick<
+  PromptChange,
+  "action" | "text" | "files" | "pattern" | "flags"
+>;
+
+function parseChangeFields(
+  value: Record<string, unknown>,
+  location: string,
+  targetKeys: Set<string>,
+): PromptChangeFields {
+  for (const key of Object.keys(value)) {
+    if (
+      key !== "action" &&
+      key !== "text" &&
+      key !== "files" &&
+      key !== "pattern" &&
+      key !== "flags" &&
+      !targetKeys.has(key)
+    ) {
+      throw new PromptConfigError(`${location}: unknown field "${key}".`);
+    }
   }
 
   const action = parseAction(value.action, `${location}.action`);
@@ -186,7 +290,6 @@ function parseChange(value: unknown, location: string): PromptChange {
   }
 
   return {
-    section,
     action,
     ...(typeof value.text === "string" ? { text: value.text } : {}),
     files,

@@ -1,11 +1,12 @@
 # pi-friend-prompt
 
-Configurable edits to Pi's generated system prompt.
+Configurable edits to Pi's generated system prompt and to user messages.
 
-The extension applies an ordered list of changes to prompt sections. A change
-can replace, prepend, or append text, optionally using a regular expression,
-and can load its source text from files. Configuration and files are reread for
-every request, so changes do not require restarting Pi.
+The extension applies ordered lists of changes to prompt sections and to user
+messages in the request. A change can replace, prepend, or append text,
+optionally using a regular expression, and can load its source text from files.
+Configuration and files are reread for every request, so changes do not require
+restarting Pi.
 
 ## Configuration
 
@@ -33,6 +34,9 @@ prompt:
 
 A missing `prompt` key or an empty list leaves Pi's system prompt unchanged.
 
+The same file may also contain a `messages` section for edits to user messages
+in the conversation the model receives. See [User-message changes](#user-message-changes).
+
 ## Change fields
 
 Every list entry describes one change:
@@ -53,6 +57,65 @@ with `~/` are also supported.
 
 An explicit action is required. A change with neither meaningful text nor a
 file is rejected.
+
+## User-message changes
+
+A top-level `messages` object holds ordered changes to user messages in the
+request. Only `messages.user` is accepted today; the nesting leaves room for
+other message roles later.
+
+```yaml
+messages:
+  user:
+    - index: 1
+      action: append
+      text: |
+        Context appended to the earliest user message.
+
+    - index: [0, -1]
+      action: replace
+      pattern: 'old wording'
+      flags: gi
+      text: 'new wording'
+```
+
+Each `messages.user` entry takes the same `action`, `text`, `files`, `pattern`,
+and `flags` fields as a prompt change, plus a required `index` instead of
+`section`:
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `index` | Yes | User message(s) to edit: one integer or a non-empty list |
+| `action` | Yes | `replace`, `prepend`, or `append` |
+| `text` | At least one of `text`/`files` | Inline source text |
+| `files` | At least one of `text`/`files` | Ordered source files |
+| `pattern` | No | Regular expression selecting part of the message text |
+| `flags` | With `pattern` | JavaScript regular-expression flags |
+
+Indices count user messages (`role: "user"`) in the context the model
+receives, ignoring assistant, tool, custom, and other messages:
+
+- `1` is the earliest user message in context, `2` the next, and so on.
+- `0` is the most recent user message.
+- `-1` is the user message before the most recent one, `-2` before that, and so
+  on.
+
+Positive indices past the last user message clamp to the most recent one. Zero
+and negative indices past the first clamp to the earliest one. A list index
+applies the same change to several messages; entries are processed in
+declaration order, so several entries may edit the same message in sequence.
+
+Message changes apply to a request-local copy; the stored transcript and the
+UI are never edited. With `pattern`, the regular expression is applied to every
+text block of the message. Without `pattern`, `prepend` and `append` operate on
+the first or last text block (adding a new text block when the message has no
+text), and `replace` replaces the message's text with one text block while
+leaving non-text blocks such as images in order. Non-text blocks are never
+modified.
+
+`messages` and `prompt` are independent layers: system-prompt changes run when
+the agent starts, and user-message changes run on each request's context copy.
+Each layer sees the result of its own earlier changes, but not the other's.
 
 ## Section names
 
@@ -218,6 +281,8 @@ configuration is still applied:
 - The change keeps its inline `text` plus every file that did read.
 - A change left with no text at all is skipped, and that is reported too.
 - Every other configured change applies as usual.
+
+This applies to `messages.user` files as well.
 
 Each problem produces one notification, so several missing files produce
 several warnings. Nothing is remembered between requests, so an unresolved
