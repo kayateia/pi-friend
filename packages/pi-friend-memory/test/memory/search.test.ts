@@ -440,7 +440,7 @@ test("a document's path still scores; a memory's path does not", () => {
       file("document", "notes/2026-11-02.md"),
       file("node", "nodes/kettle.md"),
     ],
-    { query: "2026", minTokenMatches: 1 },
+    { query: "2026" },
   );
   // Only the document earns path points: for a node the path repeats the slug,
   // so scoring it would pay twice for the same word.
@@ -512,4 +512,88 @@ test("a keyword search honours an inclusive modification window", () => {
   // Without a window, the undated entry is a result like any other.
   const unfiltered = searchIndexedFiles(files, { query: "kettle" });
   assert.equal(unfiltered.length, 4);
+});
+
+test("a partial match ranks instead of vanishing", async () => {
+  await withTempDir(async (agentDir) => {
+    const { service } = await makeService(agentDir);
+    await service.add({
+      slug: "preimage-note",
+      title: "Preimage note",
+      type: "fact",
+      body: "A preimage is the input a hash maps from.",
+      speaker: [{ name: "Aisling", confident: true }],
+    });
+
+    // Only one of the four words occurs in the memory. The old all-token gate
+    // returned nothing; BM25F ranks what matched and lets it compete.
+    const results = await service.search({
+      query: "preimage sweep artefacts documents",
+      mode: "keyword",
+    });
+    assert.deepEqual(
+      results.map((result) => result.slug),
+      ["preimage-note"],
+    );
+  });
+});
+
+test("a rare term outranks several common ones", async () => {
+  await withTempDir(async (agentDir) => {
+    const { service } = await makeService(agentDir);
+    for (let index = 0; index < 10; index += 1) {
+      await service.add({
+        slug: `common-${index}`,
+        title: `Common ${index}`,
+        type: "fact",
+        body: "morning little stop compass",
+        speaker: [{ name: "Aisling", confident: true }],
+      });
+    }
+    await service.add({
+      slug: "rare-smell",
+      title: "Rare smell",
+      type: "fact",
+      body: "The smell of rain on stone.",
+      speaker: [{ name: "Aisling", confident: true }],
+    });
+
+    const results = await service.search({
+      query: "morning little stop compass smell",
+      mode: "keyword",
+    });
+    // Four query words occur in every filler memory; one word occurs once in the
+    // corpus. Rarity is what BM25F adds: the single rare word outranks them.
+    assert.equal(results[0]?.slug, "rare-smell");
+    assert.ok(results.length > 1);
+  });
+});
+
+test("an exact slug beats a body matching every word", async () => {
+  await withTempDir(async (agentDir) => {
+    const { service } = await makeService(agentDir);
+    await service.add({
+      slug: "aria-first-words",
+      title: "Nothing else",
+      type: "fact",
+      body: "Unrelated prose.",
+      speaker: [{ name: "Aisling", confident: true }],
+    });
+    await service.add({
+      slug: "mentions-all",
+      title: "Mentions all",
+      type: "fact",
+      body: "aria first words aria first words aria first words",
+      speaker: [{ name: "Aisling", confident: true }],
+    });
+
+    const results = await service.search({
+      query: "aria-first-words",
+      mode: "keyword",
+    });
+    // The whole query is the slug: the exact-match anchor keeps it on top even
+    // though the other memory repeats every term in its body.
+    assert.equal(results[0]?.slug, "aria-first-words");
+    assert.ok(results[0]?.matchedFields.includes("slug"));
+  });
 });

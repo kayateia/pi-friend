@@ -137,7 +137,7 @@ test("RAG context includes active nodes at fresh, middle, and cold tiers", async
     assert.match(delivered(context), /First middle orchid sentence\./);
     assert.match(
       delivered(context),
-      /Why recalled: keyword rank #1 · matched fields: body · score \d+\.\d{4}/,
+      /Why recalled: keyword rank #1 · matched fields: body, slug, title · score \d+\.\d{4}/,
     );
     // No sentence cap: the middle tier injects up to its character allowance,
     // so a second sentence inside 400 characters is part of the memory.

@@ -111,7 +111,7 @@ test("the diagnostics record the query, the scores and what was injected", async
     // The speaker boost from the tag is visible as its own contribution.
     assert.ok(
       injected.keywordContributions?.some(
-        (entry) => entry.field === "speaker" && entry.points === 600,
+        (entry) => entry.field === "speaker" && entry.points > 0,
       ),
     );
     assert.equal(
@@ -131,6 +131,7 @@ test("the diagnostics record the query, the scores and what was injected", async
     const text = formatRagDiagnostics(context.diagnostics, "2026-11-08T00:00:00.000Z");
     assert.match(text, /query: "kettle"/u);
     assert.match(text, /INJECTED {2}kettle-boils/u);
-    assert.match(text, /points: .*speaker 600/u);
+    assert.match(text, /points: .*title 900/u);
+    assert.match(text, /points: .*speaker \d/u);
   });
 });

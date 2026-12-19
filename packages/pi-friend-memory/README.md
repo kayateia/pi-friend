@@ -345,6 +345,11 @@ Pi reads the extension entry point from the `pi.extensions` field in
   and is configured separately from retrieval's `injection.mode`. If that
   default needs embeddings and none are available, the tool searches with
   keyword and says so; an explicit `mode` that cannot run still fails.
+- Keyword ranking is per-field BM25F over slug, path (documents only), title,
+  tags, speaker and body: a file matching any query word competes, ranked by
+  term rarity, term frequency and field length instead of being dropped for
+  missing a word. A whole-query exact slug or title match is anchored above
+  that, and a speaker tag scores attribution once per distinct name.
 - `memory_list` browses the store without a query, newest first: slug, title,
   type, attribution, modified date and body. `type` takes `fact`, `preference`,
   `event`, `person-note` or `dream`; when it is omitted every type except
