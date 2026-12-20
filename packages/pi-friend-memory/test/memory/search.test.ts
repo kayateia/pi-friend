@@ -84,11 +84,11 @@ test("a snippet keeps its full window when the match sits near either end", asyn
     const { repository, service } = await makeService(agentDir);
     await repository.store.writeTextFile(
       "docs/leading.md",
-      `# Leading\n\nneedle ${"a".repeat(2_000)}\n`,
+      `# Leading\n\nA needle sentence first. ${"Filler sentence here. ".repeat(120)}\n`,
     );
     await repository.store.writeTextFile(
       "docs/trailing.md",
-      `# Trailing\n\n${"b".repeat(2_000)} needle\n`,
+      `# Trailing\n\n${"Filler sentence here. ".repeat(120)}A needle sentence last.\n`,
     );
 
     const results = await service.search({ query: "needle", mode: "keyword" });
@@ -105,6 +105,33 @@ test("a snippet keeps its full window when the match sits near either end", asyn
       trailing.snippet.replaceAll("…", "").length >= 590,
       `trailing snippet was ${trailing.snippet.length} characters`,
     );
+  });
+});
+
+test("a snippet anchors on the sentence with the rarest query term, not the first token", async () => {
+  await withTempDir(async (agentDir) => {
+    const { repository, service } = await makeService(agentDir);
+    const speaker = [{ name: "Aisling", confident: true }];
+    await service.add({
+      title: "Aria note",
+      type: "fact",
+      body: "Aria said thank you.",
+      speaker,
+    });
+    await service.add({
+      title: "Harbour log",
+      type: "event",
+      body: `Aria said good morning. ${"The weather was calm. ".repeat(60)}A zeppelin drifted over the harbour.`,
+      speaker,
+    });
+
+    const [result] = await service.search({ query: "Aria zeppelin", mode: "keyword" });
+    assert.ok(result);
+    // The first query token ("aria") is common across the corpus and sits in
+    // the opening sentence; "zeppelin" is rare and carries the evidence, so
+    // the window opens on its sentence instead.
+    assert.match(result.snippet, /zeppelin/u);
+    assert.ok((result.snippetAnchor ?? 0) > 600);
   });
 });
 

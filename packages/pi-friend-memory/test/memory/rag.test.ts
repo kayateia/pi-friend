@@ -12,7 +12,8 @@ import {
   defaultRagInjectionConfig,
   defaultRecencyInjectionConfig,
 } from "../../src/memory/config.ts";
-import { buildRagContext } from "../../src/memory/rag.ts";
+import { buildRagContext, selectExcerptAnchor } from "../../src/memory/rag.ts";
+import type { MemorySearchResult } from "../../src/memory/search.ts";
 import type { RagContext } from "../../src/memory/rag.ts";
 import { MemoryNodeRepository } from "../../src/memory/repository.ts";
 import type {
@@ -275,4 +276,52 @@ test("RAG injects staged candidates with an unverified marker", async () => {
     assert.match(delivered(context), /### Staged Lantern/);
     assert.match(delivered(context), /staging\/staged-lantern\.md/);
   });
+});
+
+test("recall excerpt centres on the matched sentence, not the body head", async () => {
+  await withTempDir(async (agentDir) => {
+    const repository = await MemoryNodeRepository.open({
+      agentDir,
+      homeDir: agentDir,
+    });
+    await repository.write(
+      makeNode({
+        slug: "zeppelin-note",
+        title: "Zeppelin Note",
+        body: `${"The weather was calm. ".repeat(40)}A zeppelin drifted over the harbour.`,
+        decayWeight: 1,
+      }),
+    );
+    const service = new MemoryNodeService(repository);
+    const context = await buildRagContext(
+      service,
+      "zeppelin",
+      { ...defaultRagInjectionConfig(), mode: "keyword" as const },
+      NO_RECENCY,
+    );
+
+    assert.equal(context.recall.count, 1);
+    assert.match(delivered(context), /zeppelin drifted/u);
+    // The tier cap still applies and the cut is reported.
+    const entry = context.diagnostics.results.find((r) => r.slug === "zeppelin-note");
+    assert.ok(entry?.truncation);
+    assert.equal(entry.truncation.limit, 600);
+  });
+});
+
+test("recall chooses the semantic chunk anchor for long hybrid queries and the sentence anchor for short ones", () => {
+  const result = {
+    snippetAnchor: 10,
+    semanticAnchor: 20,
+  } as unknown as MemorySearchResult;
+
+  assert.equal(selectExcerptAnchor(result, "a short message", "hybrid"), 10);
+  assert.equal(selectExcerptAnchor(result, "x".repeat(200), "hybrid"), 20);
+  assert.equal(selectExcerptAnchor(result, "a short message", "keyword"), 10);
+  assert.equal(selectExcerptAnchor(result, "x".repeat(500), "semantic"), 20);
+
+  const keywordOnly = { snippetAnchor: 10 } as unknown as MemorySearchResult;
+  assert.equal(selectExcerptAnchor(keywordOnly, "x".repeat(500), "hybrid"), 10);
+  const semanticOnly = { semanticAnchor: 20 } as unknown as MemorySearchResult;
+  assert.equal(selectExcerptAnchor(semanticOnly, "short", "hybrid"), 20);
 });

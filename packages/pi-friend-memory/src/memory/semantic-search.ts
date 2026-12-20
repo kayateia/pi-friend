@@ -117,6 +117,12 @@ export function searchSemanticVectors(
     }
 
     const rank = results.length + 1;
+    const semanticSnippet = makeSemanticSnippet(
+      file,
+      hit.key,
+      chunkSize,
+      chunkCache,
+    );
     results.push({
       relativePath: file.relativePath,
       kind: file.kind,
@@ -136,12 +142,10 @@ export function searchSemanticVectors(
       ...(file.provenance === undefined
         ? {}
         : { provenance: file.provenance }),
-      snippet: makeSemanticSnippet(
-        file,
-        hit.key,
-        chunkSize,
-        chunkCache,
-      ),
+      snippet: semanticSnippet.text,
+      ...(semanticSnippet.anchor === undefined
+        ? {}
+        : { semanticAnchor: semanticSnippet.anchor }),
       score: Math.max(0, 1 - hit.distance),
       semanticScore: Math.max(0, 1 - hit.distance),
       matchedFields: ["semantic"],
@@ -164,7 +168,7 @@ function makeSemanticSnippet(
   hitKey: string,
   chunkSize: number,
   chunkCache: Map<string, string[]>,
-): string {
+): { text: string; anchor?: number } {
   const baseKey = vectorKey(file);
   const chunkIndex = vectorChunkIndex(hitKey, baseKey);
   let matchedText = file.body;
@@ -184,7 +188,22 @@ function makeSemanticSnippet(
   const source = (matchedText.trim() || file.title || file.relativePath)
     .replace(/\s+/gu, " ")
     .trim();
-  return source.length <= 220 ? source : `${source.slice(0, 219).trimEnd()}…`;
+  const text = source.length <= 220 ? source : `${source.slice(0, 219).trimEnd()}…`;
+
+  // Where the matched chunk begins in the whitespace-normalised body, so the
+  // recall pass can centre its own excerpt there instead of at the head. A
+  // whole-file match (no chunk index) has no position to report.
+  let anchor: number | undefined;
+  if (chunkIndex !== undefined) {
+    const normalizedBody = (file.body.trim() || file.title || file.relativePath)
+      .replace(/\s+/gu, " ")
+      .trim();
+    const index = normalizedBody.indexOf(source);
+    if (index >= 0) {
+      anchor = index;
+    }
+  }
+  return { text, ...(anchor === undefined ? {} : { anchor }) };
 }
 
 /** Clamps a requested result limit into the supported range. */
