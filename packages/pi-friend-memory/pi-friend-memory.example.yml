@@ -62,6 +62,18 @@ memory:
     mode: hybrid
     limit: 5
     max_chars: 6000
+    # One-hop link activation: a memory reached only by following a link from
+    # a direct result — in either direction, since most links are declared on
+    # one side only — can join the recalled section, marked "Why recalled:
+    # reached from …". A seed's weight (attenuation, discounted by its rank)
+    # is split across its neighbours, so a hub cannot spill the store into the
+    # prompt, and two paths beat one. Off by default until a probe set says it
+    # earns its slots.
+    links:
+      enabled: false
+      seeds: 3
+      limit: 2
+      attenuation: 0.4
 
   # A second, time-ordered section in the same block: what has been done and
   # discussed lately, independent of whether it matches this message.
