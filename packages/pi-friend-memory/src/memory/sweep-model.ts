@@ -31,6 +31,18 @@ export type SweepAction = "promote" | "merge" | "drop";
  */
 export const SWEEP_MAX_TOKENS = 15_000;
 
+/**
+ * Characters of a canonical memory's body the sweep prompt shows.
+ *
+ * A sweep decision is consequential — merge it and the target is rewritten,
+ * leave a candidate alone and it stays queued — and a 600-character window cut
+ * most memories off before the point, on a node whose slug says nothing about
+ * its current content after edits and merges. 2,000 covers essentially every
+ * memory whole (the schema asks bodies to stay under 600) while capping a
+ * runaway one; the models this house runs have the context for it.
+ */
+export const SWEEP_CANONICAL_BODY_CHARS = 2_000;
+
 /** One model judgment for a staging candidate. */
 export interface SweepDecision {
   slug: string;
@@ -65,8 +77,9 @@ export function buildSweepPrompt(
     slug: node.slug,
     title: node.frontMatter.title,
     type: node.frontMatter.type,
+    speaker: node.frontMatter.speaker,
     tags: node.frontMatter.tags,
-    body: node.body.trim().slice(0, 600),
+    body: node.body.trim().slice(0, SWEEP_CANONICAL_BODY_CHARS),
   }));
 
   return [
