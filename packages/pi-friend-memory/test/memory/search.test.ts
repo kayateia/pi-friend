@@ -79,6 +79,35 @@ test("keyword search ranks exact slug, title, tag, and body matches", async () =
   });
 });
 
+test("a snippet keeps its full window when the match sits near either end", async () => {
+  await withTempDir(async (agentDir) => {
+    const { repository, service } = await makeService(agentDir);
+    await repository.store.writeTextFile(
+      "docs/leading.md",
+      `# Leading\n\nneedle ${"a".repeat(2_000)}\n`,
+    );
+    await repository.store.writeTextFile(
+      "docs/trailing.md",
+      `# Trailing\n\n${"b".repeat(2_000)} needle\n`,
+    );
+
+    const results = await service.search({ query: "needle", mode: "keyword" });
+    const leading = results.find((r) => r.relativePath === "docs/leading.md");
+    const trailing = results.find((r) => r.relativePath === "docs/trailing.md");
+    assert.ok(leading && trailing);
+    assert.match(leading.snippet, /needle/u);
+    assert.match(trailing.snippet, /needle/u);
+    assert.ok(
+      leading.snippet.replaceAll("…", "").length >= 590,
+      `leading snippet was ${leading.snippet.length} characters`,
+    );
+    assert.ok(
+      trailing.snippet.replaceAll("…", "").length >= 590,
+      `trailing snippet was ${trailing.snippet.length} characters`,
+    );
+  });
+});
+
 test("search finds ordinary documents and returns typed results", async () => {
   await withTempDir(async (agentDir) => {
     const { repository, service } = await makeService(agentDir);
