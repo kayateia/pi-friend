@@ -299,9 +299,6 @@ async function buildRecall(
       // No over-fetch: the filters run inside the query, so every returned row
       // is a row that can be injected.
       limit: config.limit,
-      // A conversational prompt should contribute any matching memory term,
-      // not require every word from the sentence to occur in one node.
-      minTokenMatches: 1,
     }, { source: "rag", files });
   } catch (error) {
     options.reportError?.("RAG primary search", error);
@@ -317,7 +314,6 @@ async function buildRecall(
           statuses: ["active", "candidate"],
           types: INJECTABLE_TYPES,
           limit: config.limit,
-          minTokenMatches: 1,
         }, { source: "rag", files });
       } catch (fallbackError) {
         options.reportError?.("RAG keyword fallback", fallbackError);
@@ -463,7 +459,7 @@ async function buildRecency(
           slugs: poolSlugs,
           // No gate: an unrelated recent memory is the case this section exists
           // for, so a pool member that matches nothing is still ranked, at zero.
-          minTokenMatches: 0,
+          includeUnmatched: true,
           limit: config.limit,
         },
         // Reading memories to describe them is not a use, and it is not a
@@ -485,7 +481,7 @@ async function buildRecency(
               statuses: ["active", "candidate"],
               types: INJECTABLE_TYPES,
               slugs: poolSlugs,
-              minTokenMatches: 0,
+              includeUnmatched: true,
               limit: config.limit,
             },
             { logAccess: false, files },

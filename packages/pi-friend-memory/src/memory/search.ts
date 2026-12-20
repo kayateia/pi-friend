@@ -81,8 +81,16 @@ export interface MemorySearchOptions extends MemoryFilterOptions {
   query: string;
   mode?: MemorySearchMode;
   limit?: number;
-  /** Minimum meaningful token overlap when no phrase match occurs. */
-  minTokenMatches?: number;
+  /**
+   * Include files that match no query term, at score zero.
+   *
+   * Ordinary search drops a non-match: it is what the query was asked to find,
+   * and an unrelated row at zero reads as a result. The recency section is the
+   * exception — it ranks a fixed pool of recent memories, and an unrelated
+   * recent memory is the case that section exists for — so it opts in and
+   * sorts the zero-scored entries afterwards.
+   */
+  includeUnmatched?: boolean;
   /**
    * Names that arrived in a speaker tag. They are not part of the query text —
    * a tag is not something that was said — but a memory attributed to one of
@@ -155,21 +163,23 @@ export function searchIndexedFiles(
 
   const queryTokens = tokenize(query);
   const limit = clampLimit(options.limit);
+  const taggedNames = new Set((options.speakerNames ?? []).map(normalize));
+  const includeUnmatched = options.includeUnmatched === true;
+
+  // Corpus statistics are computed once per search over the files that passed
+  // the metadata filters: they are the corpus this query is ranking within.
+  // There is no persisted index to invalidate, because the index is rebuilt in
+  // memory on every search already.
+  const prepared = files
+    .filter((file) => matchesSearchFilters(file, options))
+    .map((file) => ({ file, fields: buildFileFields(file) }));
+  const stats = buildCorpusStats(prepared.map((entry) => entry.fields));
+
   const results: MemorySearchResult[] = [];
 
-  for (const file of files) {
-    if (!matchesSearchFilters(file, options)) {
-      continue;
-    }
-
-    const score = scoreFile(
-      file,
-      query,
-      queryTokens,
-      options.minTokenMatches,
-      (options.speakerNames ?? []).map(normalize),
-    );
-    if (score === null) {
+  for (const { file, fields } of prepared) {
+    const score = scoreFile(file, fields, query, queryTokens, stats, taggedNames);
+    if (score.value === 0 && !includeUnmatched) {
       continue;
     }
 
@@ -324,183 +334,270 @@ export function formatRetrievalExplanation(
   return `Why recalled: ${details.join(" · ")}`;
 }
 
-/** Scores one indexed file, or returns null when no query field matches. */
-function scoreFile(
-  file: IndexedMarkdownFile,
-  query: string,
-  tokens: string[],
-  minTokenMatches: number | undefined,
-  taggedNames: string[],
-): {
-  value: number;
-  fields: SearchField[];
-  contributions: Array<{ field: SearchField; points: number }>;
-} | null {
-  const slug = normalize(file.slug ?? "");
-  // A document's path is the only signal its location carries. A memory's path
-  // is `nodes/<slug>.md`, so it repeats the slug and would pay twice for the
-  // same word — measured on this store, every node hit for a single-word query
-  // collected both 500 and 350.
-  const path = file.kind === "document" ? normalize(file.relativePath) : "";
-  const title = normalize(file.title ?? "");
-  const tags = file.tags.map(normalize);
-  const body = normalize(file.body);
-  const haystack = [slug, path, title, tags.join(" "), body].join("\n");
+/**
+ * Text fields the keyword scorer ranks with BM25F.
+ *
+ * `semantic` is a search-field label for results that came from vector search;
+ * it is never tokenized or scored here.
+ */
+type KeywordField = Exclude<SearchField, "semantic">;
 
-  const fields: SearchField[] = [];
-  const contributions: Array<{ field: SearchField; points: number }> = [];
-  let value = 0;
-  let phraseMatch = false;
-  /** Records points against a field, both in the total and in the breakdown. */
-  const award = (field: SearchField, points: number): void => {
-    value += points;
-    contributions.push({ field, points });
-  };
+/** Fixed order used for deterministic tie-breaking between equal fields. */
+const KEYWORD_FIELDS: readonly KeywordField[] = [
+  "slug",
+  "path",
+  "title",
+  "tags",
+  "speaker",
+  "body",
+];
 
-  if (slug === query) {
-    award("slug", 1_000);
-    fields.push("slug");
-    phraseMatch = true;
-  } else if (slug.includes(query)) {
-    award("slug", 500);
-    fields.push("slug");
-    phraseMatch = true;
+/**
+ * BM25F parameters.
+ *
+ * `k1` is term-frequency saturation: each further occurrence of a term adds
+ * less to its score. Each field has its own weight and length-normalisation
+ * strength `b` (0 ignores length, 1 penalises in proportion to it). The field
+ * weights preserve the priority the scorer has always had — slug, title, tags,
+ * speaker, body — while the statistics underneath (term rarity, term
+ * frequency, field length) let a rare word in a body outrank a common word in
+ * a tag, which fixed point awards could not express. Structural fields are
+ * short by construction, so they are only softly length-normalised; prose is
+ * normalised fully.
+ */
+const BM25_K1 = 1.2;
+
+const BM25_FIELD_SETTINGS: Record<
+  KeywordField,
+  { weight: number; b: number }
+> = {
+  slug: { weight: 4.5, b: 0.3 },
+  title: { weight: 3.5, b: 0.4 },
+  tags: { weight: 2.5, b: 0.4 },
+  speaker: { weight: 2.0, b: 0.3 },
+  path: { weight: 1.25, b: 0.75 },
+  body: { weight: 1.0, b: 0.75 },
+};
+
+/**
+ * Anchors a whole-query exact slug or title match above any BM25F sum.
+ *
+ * A BM25F total is a sum of term IDFs — tens, not hundreds, on this store —
+ * so these awards keep `memory_search "<exact slug>"` at the top no matter how
+ * many terms the body happened to match, which is what that call is for.
+ */
+const EXACT_SLUG_BONUS = 1_000;
+const EXACT_TITLE_BONUS = 900;
+
+/**
+ * Bonus for a memory attributed to a speaker tag in the query.
+ *
+ * A tag is not query text, so the name never becomes a search term; it scores
+ * the attribution once for each distinct name it shares with the tag.
+ */
+const SPEAKER_TAG_BONUS = 2.0;
+
+/** One field of one file, tokenized and counted. */
+interface FieldTokens {
+  /** Number of meaningful tokens in the field, after stop-word removal. */
+  length: number;
+  /** Term frequency per token. */
+  counts: Map<string, number>;
+}
+
+/** All scored fields of one indexed file. */
+type FileFieldTokens = Record<KeywordField, FieldTokens>;
+
+/** Corpus-wide statistics over the files a search is ranking within. */
+interface CorpusStats {
+  documentCount: number;
+  averageLengths: Record<KeywordField, number>;
+  /** How many documents contain a term in any field. */
+  documentFrequency: Map<string, number>;
+}
+
+/** Tokenizes one field's text, preserving its word counts for BM25F. */
+function tokenizeField(text: string): FieldTokens {
+  const tokens = tokenize(normalize(text));
+  const counts = new Map<string, number>();
+  for (const token of tokens) {
+    counts.set(token, (counts.get(token) ?? 0) + 1);
   }
+  return { length: tokens.length, counts };
+}
 
-  if (path !== "" && path.includes(query)) {
-    award("path", 350);
-    if (!fields.includes("path")) fields.push("path");
-    phraseMatch = true;
-  }
-
-  if (title === query) {
-    award("title", 900);
-    fields.push("title");
-    phraseMatch = true;
-  } else if (title.includes(query)) {
-    award("title", 650);
-    fields.push("title");
-    phraseMatch = true;
-  }
-
-  if (tags.includes(query)) {
-    award("tags", 600);
-    fields.push("tags");
-    phraseMatch = true;
-  } else if (tags.some((tag) => tag.includes(query))) {
-    award("tags", 400);
-    fields.push("tags");
-    phraseMatch = true;
-  }
-
-  // Attribution is content in a plural system, so a name a person asked about
-  // may match a memory that never says it in prose. Each distinct speaker
-  // contributes once, however many times that name is recorded, so a node with
-  // three `Aria` records scores exactly like one with a single record.
-  const speakers = [
+/**
+ * Distinct, normalized speaker names recorded on a file.
+ *
+ * Each name counts once, however many attribution records carry it: three
+ * `Aria` records are still one person in this conversation.
+ */
+function distinctSpeakerNames(file: IndexedMarkdownFile): string[] {
+  return [
     ...new Set(
       (file.speaker ?? [])
         .map((speaker) => normalize(speaker.name))
         .filter((name) => name !== ""),
     ),
   ];
-  let speakerMatched = false;
-  for (const name of speakers) {
-    if (taggedNames.includes(name)) {
-      // The person speaking is in this conversation. Score the memory once for
-      // it, and never let it open the gate: the name was not something they
-      // said, so it cannot make an unrelated memory relevant on its own.
-      award("speaker", 600);
-      speakerMatched = true;
-    } else if (name === query) {
-      award("speaker", 600);
-      speakerMatched = true;
-      // Naming only a person is a phrase match: the memory is *about* them.
-      phraseMatch = true;
-    } else if (tokens.includes(name)) {
-      award("speaker", 250);
-      speakerMatched = true;
-    }
-  }
-  if (speakerMatched) {
-    fields.push("speaker");
-  }
+}
 
-  if (body.includes(query)) {
-    award("body", 200);
-    fields.push("body");
-    phraseMatch = true;
-  }
+/** Builds every scored field of a file from its indexed content. */
+function buildFileFields(file: IndexedMarkdownFile): FileFieldTokens {
+  // A document's path is the only signal its location carries. A memory's path
+  // is `nodes/<slug>.md`, so it repeats the slug and would pay twice for the
+  // same word.
+  const path = file.kind === "document" ? file.relativePath : "";
+  return {
+    slug: tokenizeField(file.slug ?? ""),
+    path: tokenizeField(path),
+    title: tokenizeField(file.title ?? ""),
+    tags: tokenizeField(file.tags.join(" ")),
+    speaker: tokenizeField(distinctSpeakerNames(file).join(" ")),
+    body: tokenizeField(file.body),
+  };
+}
 
-  const matchedTokenCount = tokens.filter((token) =>
-    haystack.includes(token),
-  ).length;
-  const allTokensPresent =
-    tokens.length > 0 && matchedTokenCount === tokens.length;
-  const requiredMatches =
-    minTokenMatches === undefined
-      ? tokens.length
-      : Math.max(0, Math.floor(minTokenMatches));
-  if (!phraseMatch && matchedTokenCount < requiredMatches) {
-    return null;
-  }
-  if (allTokensPresent) {
-    award("body", 50);
-    const firstToken = tokens[0] ?? "";
-    if (slug.includes(firstToken) && !fields.includes("slug")) {
-      fields.push("slug");
-    } else if (
-      path.includes(firstToken) &&
-      !fields.includes("path")
-    ) {
-      fields.push("path");
-    } else if (title.includes(firstToken) && !fields.includes("title")) {
-      fields.push("title");
-    } else if (
-      tags.some((tag) => tag.includes(firstToken)) &&
-      !fields.includes("tags")
-    ) {
-      fields.push("tags");
-    } else if (body.includes(firstToken) && !fields.includes("body")) {
-      fields.push("body");
-    }
-  }
-  if (!phraseMatch && matchedTokenCount > 0) {
-    award("body", matchedTokenCount * 25);
-    if (fields.length === 0) {
-      for (const token of tokens) {
-        if (slug.includes(token)) {
-          fields.push("slug");
-          break;
-        }
-        if (path.includes(token)) {
-          fields.push("path");
-          break;
-        }
-        if (title.includes(token)) {
-          fields.push("title");
-          break;
-        }
-        if (tags.some((tag) => tag.includes(token))) {
-          fields.push("tags");
-          break;
-        }
-        if (body.includes(token)) {
-          fields.push("body");
-          break;
-        }
+/** Computes length averages and document frequencies for one search. */
+function buildCorpusStats(entries: readonly FileFieldTokens[]): CorpusStats {
+  const documentCount = entries.length;
+  const totals: Record<KeywordField, number> = {
+    slug: 0,
+    path: 0,
+    title: 0,
+    tags: 0,
+    speaker: 0,
+    body: 0,
+  };
+  const documentFrequency = new Map<string, number>();
+  for (const fields of entries) {
+    const seen = new Set<string>();
+    for (const field of KEYWORD_FIELDS) {
+      totals[field] += fields[field].length;
+      for (const token of fields[field].counts.keys()) {
+        seen.add(token);
       }
     }
+    for (const token of seen) {
+      documentFrequency.set(token, (documentFrequency.get(token) ?? 0) + 1);
+    }
+  }
+  const averageLengths = {} as Record<KeywordField, number>;
+  for (const field of KEYWORD_FIELDS) {
+    averageLengths[field] =
+      documentCount === 0 ? 0 : totals[field] / documentCount;
+  }
+  return { documentCount, averageLengths, documentFrequency };
+}
+
+/**
+ * Scores one indexed file with per-field BM25F; a file that matches nothing
+ * comes back at zero with no fields, for the caller to include or drop.
+ *
+ * Each query term contributes independently, so a file containing one of four
+ * query words ranks below one containing all four — it is no longer dropped.
+ * The per-field points in `contributions` split each term's score in proportion
+ * to the weighted term frequency each field supplied, so the breakdown sums to
+ * the total including the exact-match and speaker-tag bonuses.
+ */
+function scoreFile(
+  file: IndexedMarkdownFile,
+  fields: FileFieldTokens,
+  query: string,
+  queryTokens: readonly string[],
+  stats: CorpusStats,
+  taggedNames: ReadonlySet<string>,
+): {
+  value: number;
+  fields: SearchField[];
+  contributions: Array<{ field: SearchField; points: number }>;
+} {
+  const points = new Map<KeywordField, number>();
+  /** Adds points to one field's breakdown entry. */
+  const award = (field: KeywordField, amount: number): void => {
+    points.set(field, (points.get(field) ?? 0) + amount);
+  };
+
+  const slug = normalize(file.slug ?? "");
+  if (slug !== "" && slug === query) {
+    award("slug", EXACT_SLUG_BONUS);
+  }
+  const title = normalize(file.title ?? "");
+  if (title !== "" && title === query) {
+    award("title", EXACT_TITLE_BONUS);
   }
 
-  if (fields.length === 0) {
-    // With no minimum, an entry that matches nothing is still ranked — at zero.
-    return requiredMatches === 0
-      ? { value: 0, fields: [], contributions: [] }
-      : null;
+  for (const token of queryTokens) {
+    const df = stats.documentFrequency.get(token) ?? 0;
+    if (df === 0) {
+      continue;
+    }
+    const fieldTerms: Array<[KeywordField, number]> = [];
+    let combined = 0;
+    for (const field of KEYWORD_FIELDS) {
+      const count = fields[field].counts.get(token) ?? 0;
+      if (count === 0) {
+        continue;
+      }
+      const { weight, b } = BM25_FIELD_SETTINGS[field];
+      const average = stats.averageLengths[field];
+      const length = fields[field].length;
+      // A field that has the term has length > 0, so its average is > 0 too.
+      const normalisation = 1 - b + b * (average > 0 ? length / average : 1);
+      const tf = (weight * count) / normalisation;
+      fieldTerms.push([field, tf]);
+      combined += tf;
+    }
+    if (combined === 0) {
+      continue;
+    }
+    // Lucene's IDF form is never negative, so a term present in every document
+    // still adds a little instead of cancelling other terms out.
+    const idf = Math.log(
+      1 + (stats.documentCount - df + 0.5) / (df + 0.5),
+    );
+    const termScore = (idf * combined) / (BM25_K1 + combined);
+    for (const [field, tf] of fieldTerms) {
+      award(field, termScore * (tf / combined));
+    }
   }
-  contributions.sort((left, right) => right.points - left.points);
-  return { value, fields, contributions };
+
+  // A speaker tag in the query is not text the writer said; it scores the
+  // attribution once for each distinct name it shares with the tag.
+  for (const name of distinctSpeakerNames(file)) {
+    if (taggedNames.has(name)) {
+      award("speaker", SPEAKER_TAG_BONUS);
+    }
+  }
+
+  const contributions: Array<{ field: KeywordField; points: number }> =
+    [...points.entries()]
+      .filter(([, amount]) => amount > 0)
+      .map(([field, amount]) => ({ field, points: amount }))
+      .sort((left, right) => {
+        if (left.points !== right.points) {
+          return right.points - left.points;
+        }
+        return (
+          KEYWORD_FIELDS.indexOf(left.field) - KEYWORD_FIELDS.indexOf(right.field)
+        );
+      });
+
+  if (contributions.length === 0) {
+    // No query term matched and no exact slug or title applied. The caller
+    // decides whether a zero-scored file belongs in its results.
+    return { value: 0, fields: [], contributions: [] };
+  }
+
+  let value = 0;
+  for (const contribution of contributions) {
+    value += contribution.points;
+  }
+  return {
+    value,
+    fields: contributions.map((contribution) => contribution.field),
+    contributions,
+  };
 }
 
 /** Produces a compact snippet around the first useful query match. */
