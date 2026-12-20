@@ -378,6 +378,19 @@ test("without an embedding provider the window is the old sorted slice", async (
   });
 });
 
+test("canonical memories keep their speaker and 2,000 characters of body", () => {
+  const canonical = makeNode("long-memory");
+  canonical.frontMatter.speaker = [{ name: "Aria", confident: true }];
+  canonical.body = `\n${"a".repeat(1_500)} KEPT-TAIL ${
+    "b".repeat(600)
+  } BEYOND-THE-WINDOW${"c".repeat(300)}`;
+  const prompt = buildSweepPrompt([makeNode("candidate")], [canonical]);
+
+  assert.match(prompt, /"name": "Aria"/u);
+  assert.match(prompt, /KEPT-TAIL/u);
+  assert.doesNotMatch(prompt, /BEYOND-THE-WINDOW/u);
+});
+
 test("the prompt shows every node in the window it is given", () => {
   const canonical = Array.from({ length: SWEEP_FALLBACK_WINDOW + 10 }, (_, index) =>
     makeNode(`memory-${String(index).padStart(2, "0")}`),
