@@ -47,6 +47,12 @@ test("missing configuration uses the default memory root", async () => {
       mode: "hybrid",
       limit: 5,
       maxChars: 6_000,
+      links: {
+        enabled: false,
+        seeds: 3,
+        limit: 2,
+        attenuation: 0.4,
+      },
     });
     assert.deepEqual(config.autoCapture, {
       enabled: true,
@@ -289,7 +295,49 @@ test("injection settings are parsed and validated", () => {
     mode: "keyword",
     limit: 3,
     maxChars: 1_200,
+    links: {
+      enabled: false,
+      seeds: 3,
+      limit: 2,
+      attenuation: 0.4,
+    },
   });
+});
+
+test("link activation settings are parsed and validated", () => {
+  const configPath = path.join(path.sep, "tmp", "pi-friend-memory.yml");
+  const config = parseMemoryConfig(
+    [
+      "memory:",
+      "  injection:",
+      "    links:",
+      "      enabled: true",
+      "      seeds: 4",
+      "      limit: 3",
+      "      attenuation: 0.25",
+    ].join("\n"),
+    configPath,
+  );
+  assert.deepEqual(config.injection.links, {
+    enabled: true,
+    seeds: 4,
+    limit: 3,
+    attenuation: 0.25,
+  });
+
+  for (const source of [
+    "memory:\n  injection:\n    links: on\n",
+    "memory:\n  injection:\n    links:\n      enabled: yes\n",
+    "memory:\n  injection:\n    links:\n      seeds: 0\n",
+    "memory:\n  injection:\n    links:\n      limit: 11\n",
+    "memory:\n  injection:\n    links:\n      attenuation: 0\n",
+    "memory:\n  injection:\n    links:\n      attenuation: 1.5\n",
+  ]) {
+    assert.throws(
+      () => parseMemoryConfig(source, configPath),
+      MemoryConfigError,
+    );
+  }
 });
 
 test("invalid injection settings fail closed", () => {

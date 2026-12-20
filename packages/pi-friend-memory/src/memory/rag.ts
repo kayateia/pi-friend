@@ -7,6 +7,7 @@
  */
 
 import type {
+  LinkActivationConfig,
   RagInjectionConfig,
   RecencyInjectionConfig,
 } from "./config.ts";
@@ -69,6 +70,8 @@ export interface RagResultDiagnostic {
   truncation?: RagTruncation;
   /** Set when the entry rendered but the section's body budget refused it. */
   budgetExcluded?: RagBudgetExclusion;
+  /** Seeds a link-activated neighbour was reached from. */
+  reachedFrom?: readonly string[];
 }
 
 /**
@@ -140,8 +143,35 @@ export interface RagRetrievalDiagnostics {
   searchResultCount: number;
   eligibleNodeCount: number;
   selectedNodeCount: number;
+  /** Entries that reached the block by following a link rather than the query. */
+  activatedCount?: number;
   /** The time-ordered pass, when it was enabled. */
   recency?: RagRecencyDiagnostics;
+}
+
+/** One recall entry: either a direct result or a link-reached neighbour. */
+interface RetrievedEntry {
+  node: ParsedMemoryNode;
+  area: MemoryNodeArea;
+  /** Set for a direct result of the query. */
+  result?: MemorySearchResult;
+  /** Set for a neighbour reached by following a link from a direct result. */
+  activation?: LinkActivation;
+}
+
+/** A neighbour reached along a link, before its file is read. */
+interface LinkCandidate {
+  slug: string;
+  area: MemoryNodeArea;
+  seeds: string[];
+  score: number;
+}
+
+/** What one activated neighbour carries into the explanation line. */
+interface LinkActivation {
+  /** Slugs of the seeds whose links reached this node, best first. */
+  seeds: string[];
+  score: number;
 }
 
 type RagTier = "fresh" | "middle" | "cold";
@@ -324,11 +354,7 @@ async function buildRecall(
     }
   }
 
-  const retrieved: Array<{
-    node: ParsedMemoryNode;
-    result: MemorySearchResult;
-    area: MemoryNodeArea;
-  }> = [];
+  const retrieved: RetrievedEntry[] = [];
   for (const result of results) {
     if (result.slug === undefined) {
       continue;
@@ -363,9 +389,38 @@ async function buildRecall(
     }
   }
 
-  const blocks = retrieved.map(({ node, result, area }) =>
-    formatMemoryNode(node, result, area, options.now ?? new Date()),
-  );
+  // One hop along the links, after the direct results are fixed: seeds are the
+  // top entries the query found, and an activated neighbour is appended after
+  // them so it can never displace an answer the query itself produced.
+  const directCount = retrieved.length;
+  const directSlugs = new Set(retrieved.map((entry) => entry.node.slug));
+  const candidates = config.links.enabled
+    ? findActivatedNeighbours(
+        retrieved.map((entry) => entry.node.slug),
+        files,
+        config.links,
+        directSlugs,
+      )
+    : [];
+  for (const candidate of candidates) {
+    const node = await service.read(candidate.slug, candidate.area);
+    if (
+      node === null ||
+      node.frontMatter.status !==
+        (candidate.area === "canonical" ? "active" : "candidate") ||
+      isQuarantinedMemoryType(node.frontMatter.type)
+    ) {
+      continue;
+    }
+    retrieved.push({
+      node,
+      area: candidate.area,
+      activation: { seeds: candidate.seeds, score: candidate.score },
+    });
+  }
+
+  const now = options.now ?? new Date();
+  const blocks = retrieved.map((entry) => formatMemoryNode(entry, now));
   const { text, selected, used, limit } = fillSection(
     MEMORY_HEADER,
     blocks,
@@ -375,6 +430,23 @@ async function buildRecall(
     selected.map((index) => retrieved[index]?.node.slug ?? ""),
   );
   const results_ = describeResults(results, selectedSlugs);
+  for (const entry of retrieved.slice(directCount)) {
+    const activation = entry.activation;
+    results_.push({
+      slug: entry.node.slug,
+      relativePath:
+        entry.area === "canonical"
+          ? `nodes/${entry.node.slug}.md`
+          : `staging/${entry.node.slug}.md`,
+      kind: entry.area === "canonical" ? "node" : "staging-candidate",
+      score: activation?.score ?? 0,
+      matchedFields: [],
+      ...(activation === undefined
+        ? {}
+        : { reachedFrom: activation.seeds }),
+      injected: selectedSlugs.has(entry.node.slug),
+    });
+  }
   const rendered = new Map(
     retrieved.map((entry, index) => [entry.node.slug, blocks[index]]),
   );
@@ -412,8 +484,110 @@ async function buildRecall(
       searchResultCount: results.length,
       eligibleNodeCount: retrieved.length,
       selectedNodeCount: selected.length,
+      activatedCount: retrieved.length - directCount,
     },
   };
+}
+
+/**
+ * Finds the neighbours one hop along a link from the top direct results.
+ *
+ * Links are followed in both directions: most are declared on one side only,
+ * and a memory that names another is not the only one of the pair worth
+ * reaching. Each seed's weight — `attenuation`, discounted by its rank — is
+ * split evenly across its neighbours, so a hub cannot spill the store into the
+ * prompt; a node reached from two seeds sums both paths and so outranks a
+ * node reached from one. Only injectable files take part, so a link to a
+ * dream or an archived node is not a door.
+ */
+function findActivatedNeighbours(
+  seedSlugs: readonly string[],
+  files: readonly IndexedMarkdownFile[],
+  config: LinkActivationConfig,
+  exclude: ReadonlySet<string>,
+): LinkCandidate[] {
+  const seeds = seedSlugs.slice(0, config.seeds);
+  if (seeds.length === 0) {
+    return [];
+  }
+
+  const eligible = new Map<string, { area: MemoryNodeArea }>();
+  for (const file of files) {
+    if (file.slug === undefined) {
+      continue;
+    }
+    if (file.kind !== "node" && file.kind !== "staging-candidate") {
+      continue;
+    }
+    if (file.type !== undefined && isQuarantinedMemoryType(file.type)) {
+      continue;
+    }
+    if (
+      file.kind === "node" && file.status === "active"
+    ) {
+      eligible.set(file.slug, { area: "canonical" });
+    } else if (
+      file.kind === "staging-candidate" && file.status === "candidate"
+    ) {
+      eligible.set(file.slug, { area: "staging" });
+    }
+  }
+
+  const adjacency = new Map<string, Set<string>>();
+  const connect = (from: string, to: string): void => {
+    let neighbours = adjacency.get(from);
+    if (neighbours === undefined) {
+      neighbours = new Set();
+      adjacency.set(from, neighbours);
+    }
+    neighbours.add(to);
+  };
+  for (const file of files) {
+    if (file.slug === undefined || !eligible.has(file.slug)) {
+      continue;
+    }
+    for (const target of file.links ?? []) {
+      if (target === file.slug || !eligible.has(target)) {
+        continue;
+      }
+      connect(file.slug, target);
+      connect(target, file.slug);
+    }
+  }
+
+  const reached = new Map<string, { seeds: string[]; score: number }>();
+  seeds.forEach((seed, index) => {
+    const neighbours = adjacency.get(seed);
+    if (neighbours === undefined || neighbours.size === 0) {
+      return;
+    }
+    const share = config.attenuation * (1 / (index + 1)) / neighbours.size;
+    for (const neighbour of neighbours) {
+      if (exclude.has(neighbour)) {
+        continue;
+      }
+      const entry = reached.get(neighbour) ?? { seeds: [], score: 0 };
+      entry.seeds.push(seed);
+      entry.score += share;
+      reached.set(neighbour, entry);
+    }
+  });
+
+  return [...reached.entries()]
+    .map(([slug, entry]) => ({
+      slug,
+      area: eligible.get(slug)?.area ?? "canonical",
+      seeds: entry.seeds,
+      score: entry.score,
+    }))
+    .sort((left, right) =>
+      right.score !== left.score
+        ? right.score - left.score
+        : left.slug < right.slug
+          ? -1
+          : 1
+    )
+    .slice(0, config.limit);
 }
 
 /** Runs the time-ordered pass and renders the recently section. */
@@ -765,7 +939,11 @@ export function formatRagDiagnostics(
     `mode: ${diagnostics.modeUsed}${
       diagnostics.fallbackUsed ? ` (fell back from ${diagnostics.mode})` : ""
     }`,
-    `results: ${diagnostics.searchResultCount} returned, ${diagnostics.eligibleNodeCount} eligible, ${diagnostics.selectedNodeCount} injected`,
+    `results: ${diagnostics.searchResultCount} returned, ${diagnostics.eligibleNodeCount} eligible, ${diagnostics.selectedNodeCount} injected${
+      (diagnostics.activatedCount ?? 0) > 0
+        ? ` (${diagnostics.activatedCount} reached by link)`
+        : ""
+    }`,
     ...(diagnostics.searchError === undefined
       ? []
       : [`search error: ${diagnostics.searchError}`]),
@@ -803,6 +981,9 @@ export function formatRagDiagnostics(
         );
       }
       lines.push(`  fields: ${result.matchedFields.join(", ") || "(none)"}`);
+      if (result.reachedFrom !== undefined) {
+        lines.push(`  reached from: ${result.reachedFrom.join(", ")}`);
+      }
       if (result.truncation !== undefined) {
         const cut = result.truncation;
         lines.push(
@@ -855,6 +1036,11 @@ export function formatRagDiagnostics(
   return lines.join("\n");
 }
 
+/** Renders why a link-activated neighbour is in the block. */
+function formatLinkExplanation(activation: LinkActivation): string {
+  return `Why recalled: reached from ${activation.seeds.join(", ")} · activation ${activation.score.toFixed(4)}`;
+}
+
 /**
  * Formats one recalled node and its retrieval signals according to its decay tier.
  *
@@ -864,11 +1050,10 @@ export function formatRagDiagnostics(
  * ago and look current.
  */
 function formatMemoryNode(
-  node: ParsedMemoryNode,
-  result: MemorySearchResult,
-  area: MemoryNodeArea,
+  entry: RetrievedEntry,
   now: Date,
 ): RenderedEntry {
+  const { node, area } = entry;
   const tier = getTier(node.frontMatter.decay_weight);
   const candidate = area === "staging";
   const label = candidate ? "candidate" : tier;
@@ -894,7 +1079,11 @@ function formatMemoryNode(
         tags: node.frontMatter.tags,
         links: node.frontMatter.links,
       }),
-      formatRetrievalExplanation(result),
+      entry.result !== undefined
+        ? formatRetrievalExplanation(entry.result)
+        : entry.activation !== undefined
+          ? formatLinkExplanation(entry.activation)
+          : "",
       excerpt.text,
     ].join("\n"),
     bodyChars: excerpt.text.length,

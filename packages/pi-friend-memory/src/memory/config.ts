@@ -61,6 +61,26 @@ export interface RagInjectionConfig {
    * rendered section can exceed this by whatever its pointers take.
    */
   maxChars: number;
+  /** One-hop link activation beside the query results. */
+  links: LinkActivationConfig;
+}
+
+/**
+ * Configuration for one-hop link activation during recall.
+ *
+ * A memory reached only by following a link from a direct result — in either
+ * direction, since most links are declared on one side only — can join the
+ * recalled section with its provenance stated. Off by default: it is a
+ * hypothesis until a probe set says it earns its slots.
+ */
+export interface LinkActivationConfig {
+  enabled: boolean;
+  /** How many of the top direct results act as seeds. */
+  seeds: number;
+  /** At most this many activated neighbours join the recalled section. */
+  limit: number;
+  /** Weight one hop carries, split evenly across the seed's neighbours. */
+  attenuation: number;
 }
 
 /**
@@ -346,6 +366,17 @@ export function defaultRagInjectionConfig(): RagInjectionConfig {
     mode: "hybrid",
     limit: 5,
     maxChars: 6_000,
+    links: defaultLinkActivationConfig(),
+  };
+}
+
+/** Returns the default one-hop link activation policy. */
+export function defaultLinkActivationConfig(): LinkActivationConfig {
+  return {
+    enabled: false,
+    seeds: 3,
+    limit: 2,
+    attenuation: 0.4,
   };
 }
 
@@ -1019,6 +1050,78 @@ function parseRagInjection(
     config.maxChars = value.max_chars;
   }
 
+  if (value.links !== undefined) {
+    config.links = parseLinkActivation(
+      value.links,
+      `${configPath}: memory.injection.links`,
+      warnings,
+    );
+  }
+
+  return config;
+}
+
+/** Parses the one-hop link activation settings under `memory.injection.links`. */
+function parseLinkActivation(
+  value: unknown,
+  location: string,
+  warnings: string[],
+): LinkActivationConfig {
+  const config = defaultLinkActivationConfig();
+  if (!isRecord(value)) {
+    throw new MemoryConfigError(`${location} must be a YAML object.`);
+  }
+  collectUnknownKeys(value, "links", location, warnings);
+
+  if (value.enabled !== undefined) {
+    if (typeof value.enabled !== "boolean") {
+      throw new MemoryConfigError(`${location}.enabled must be a boolean.`);
+    }
+    config.enabled = value.enabled;
+  }
+
+  if (value.seeds !== undefined) {
+    if (
+      typeof value.seeds !== "number" ||
+      !Number.isInteger(value.seeds) ||
+      value.seeds < 1 ||
+      value.seeds > 25
+    ) {
+      throw new MemoryConfigError(
+        `${location}.seeds must be an integer from 1 to 25.`,
+      );
+    }
+    config.seeds = value.seeds;
+  }
+
+  if (value.limit !== undefined) {
+    if (
+      typeof value.limit !== "number" ||
+      !Number.isInteger(value.limit) ||
+      value.limit < 1 ||
+      value.limit > 10
+    ) {
+      throw new MemoryConfigError(
+        `${location}.limit must be an integer from 1 to 10.`,
+      );
+    }
+    config.limit = value.limit;
+  }
+
+  if (value.attenuation !== undefined) {
+    if (
+      typeof value.attenuation !== "number" ||
+      !Number.isFinite(value.attenuation) ||
+      value.attenuation <= 0 ||
+      value.attenuation > 1
+    ) {
+      throw new MemoryConfigError(
+        `${location}.attenuation must be a number greater than 0 and at most 1.`,
+      );
+    }
+    config.attenuation = value.attenuation;
+  }
+
   return config;
 }
 
@@ -1574,7 +1677,8 @@ const KNOWN_KEYS = {
   search: ["default_mode"],
   speaker_tags: ["patterns"],
   query_prefixes: ["patterns"],
-  injection: ["enabled", "position", "mode", "limit", "max_chars"],
+  injection: ["enabled", "position", "mode", "limit", "max_chars", "links"],
+  links: ["enabled", "seeds", "limit", "attenuation"],
   recency_injection: [
     "enabled",
     "position",
