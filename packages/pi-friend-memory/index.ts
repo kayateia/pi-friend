@@ -305,7 +305,11 @@ export default async function registerPiFriend(
       cursor,
       config.everyTurns,
     );
-    if (cursor !== undefined && !cursorFound) {
+    // An unknown cursor does not count — no record, a host-only record, or a
+    // cursor whose entry is gone from the branch. Its fallback re-reads recent
+    // turns that may already be captured; arming here would stage duplicates
+    // every time an old session is opened. It stays with the next settle.
+    if (!cursorFound) {
       return false;
     }
     return buildCaptureWindow(branch.slice(startIndex)).transcript.trim() !== "";
