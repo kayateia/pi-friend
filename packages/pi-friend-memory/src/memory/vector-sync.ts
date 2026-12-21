@@ -44,7 +44,7 @@ const synchronizationQueues = new WeakMap<VectorIndex, Promise<void>>();
  * leaves the previous derived index intact.
  */
 export async function synchronizeVectorIndex(
-  files: IndexedMarkdownFile[],
+  files: readonly IndexedMarkdownFile[],
   provider: EmbeddingProvider,
   index: VectorIndex,
   options: {
@@ -70,7 +70,7 @@ export async function synchronizeVectorIndex(
 
 /** Runs one synchronization pass while the caller owns the index queue. */
 async function synchronizeVectorIndexUnlocked(
-  files: IndexedMarkdownFile[],
+  files: readonly IndexedMarkdownFile[],
   provider: EmbeddingProvider,
   index: VectorIndex,
   options: {

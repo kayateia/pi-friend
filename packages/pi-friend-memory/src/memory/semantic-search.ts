@@ -38,7 +38,7 @@ export interface VectorSearchOptions {
  * caller explicitly requests semantic mode.
  */
 export async function searchSemantically(
-  files: IndexedMarkdownFile[],
+  files: readonly IndexedMarkdownFile[],
   options: MemorySearchOptions,
   provider: EmbeddingProvider,
   index: VectorIndex,
@@ -73,7 +73,7 @@ const SEMANTIC_CHUNK_SLACK = 4;
 
 /** Searches an already-synchronized index with a prepared query embedding. */
 export function searchSemanticVectors(
-  files: IndexedMarkdownFile[],
+  files: readonly IndexedMarkdownFile[],
   queryEmbedding: Float32Array,
   options: MemorySearchOptions,
   index: VectorIndex,

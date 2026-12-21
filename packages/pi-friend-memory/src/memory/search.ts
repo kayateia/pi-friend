@@ -153,7 +153,7 @@ export const MAX_LIMIT = 25;
 
 /** Searches one in-memory index using deterministic keyword ranking. */
 export function searchIndexedFiles(
-  files: IndexedMarkdownFile[],
+  files: readonly IndexedMarkdownFile[],
   options: MemorySearchOptions,
 ): MemorySearchResult[] {
   const query = normalize(options.query);
@@ -166,14 +166,19 @@ export function searchIndexedFiles(
   const taggedNames = new Set((options.speakerNames ?? []).map(normalize));
   const includeUnmatched = options.includeUnmatched === true;
 
-  // Corpus statistics are computed once per search over the files that passed
-  // the metadata filters: they are the corpus this query is ranking within.
-  // There is no persisted index to invalidate, because the index is rebuilt in
-  // memory on every search already.
+  // Corpus statistics describe the files that passed the metadata filters:
+  // they are the corpus this query is ranking within. Both the tokenized
+  // fields (per file) and the statistics (per filtered view) are cached by
+  // object identity, so an unchanged corpus pays for them once instead of on
+  // every search — see `fileFieldsFor` and `corpusStatsFor` below.
   const prepared = files
     .filter((file) => matchesSearchFilters(file, options))
-    .map((file) => ({ file, fields: buildFileFields(file) }));
-  const stats = buildCorpusStats(prepared.map((entry) => entry.fields));
+    .map((file) => ({ file, fields: fileFieldsFor(file) }));
+  const stats = corpusStatsFor(
+    files,
+    prepared.map((entry) => entry.fields),
+    options,
+  );
 
   const results: MemorySearchResult[] = [];
 
@@ -458,7 +463,78 @@ function buildFileFields(file: IndexedMarkdownFile): FileFieldTokens {
   };
 }
 
-/** Computes length averages and document frequencies for one search. */
+/**
+ * Tokenized fields cached per file object.
+ *
+ * Building these walks every character of every body, so it is the expensive
+ * part of a search. An `IndexedMarkdownFile` is treated as immutable once
+ * built, so object identity is enough to know the fields are current: a
+ * changed file arrives as a new object (the service rebuilds only files whose
+ * stat fingerprint moved), and an old object is collected with its entry.
+ */
+const fileFieldsCache = new WeakMap<IndexedMarkdownFile, FileFieldTokens>();
+
+/** Returns the cached tokenized fields for one indexed file. */
+function fileFieldsFor(file: IndexedMarkdownFile): FileFieldTokens {
+  let fields = fileFieldsCache.get(file);
+  if (fields === undefined) {
+    fields = buildFileFields(file);
+    fileFieldsCache.set(file, fields);
+  }
+  return fields;
+}
+
+/**
+ * Corpus statistics cached per file array and filter signature.
+ *
+ * Statistics describe the filtered subset a query ranks within, so identical
+ * statistics require the same files in the same order and the same filters.
+ * The service hands back the same array object while its corpus is unchanged,
+ * which makes array identity the corpus generation; a caller passing a newly
+ * built array pays for one fresh build. Callers treat the array as immutable
+ * once it has been used for a search.
+ */
+const corpusStatsCache = new WeakMap<
+  readonly IndexedMarkdownFile[],
+  Map<string, CorpusStats>
+>();
+
+/** Serialises the filters that decide which files enter a query's corpus. */
+function filterSignature(options: MemoryFilterOptions): string {
+  return JSON.stringify([
+    options.type ?? null,
+    options.kind ?? null,
+    options.kinds ?? null,
+    options.types ?? null,
+    options.status ?? null,
+    options.statuses ?? null,
+    options.slugs === undefined ? null : [...options.slugs].sort(),
+    options.since ?? null,
+    options.until ?? null,
+  ]);
+}
+
+/** Returns cached statistics for one filtered view of a corpus. */
+function corpusStatsFor(
+  files: readonly IndexedMarkdownFile[],
+  entries: readonly FileFieldTokens[],
+  options: MemoryFilterOptions,
+): CorpusStats {
+  const key = filterSignature(options);
+  let bySignature = corpusStatsCache.get(files);
+  if (bySignature === undefined) {
+    bySignature = new Map();
+    corpusStatsCache.set(files, bySignature);
+  }
+  let stats = bySignature.get(key);
+  if (stats === undefined) {
+    stats = buildCorpusStats(entries);
+    bySignature.set(key, stats);
+  }
+  return stats;
+}
+
+/** Computes length averages and document frequencies for one filtered corpus. */
 function buildCorpusStats(entries: readonly FileFieldTokens[]): CorpusStats {
   const documentCount = entries.length;
   const totals: Record<KeywordField, number> = {
