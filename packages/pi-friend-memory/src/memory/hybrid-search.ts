@@ -136,8 +136,14 @@ function addRankedResult(
     if (source === "keyword") {
       existing.keywordRank = rank;
       existing.result.snippet = incoming.snippet;
+      if (incoming.snippetAnchor !== undefined) {
+        existing.result.snippetAnchor = incoming.snippetAnchor;
+      }
     } else {
       existing.semanticRank = rank;
+      if (incoming.semanticAnchor !== undefined) {
+        existing.result.semanticAnchor = incoming.semanticAnchor;
+      }
     }
     return;
   }

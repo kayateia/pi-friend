@@ -149,6 +149,7 @@ test("semantic chunk search returns one result with the matching chunk", async (
       assert.equal(results.length, 1);
       assert.match(results[0]?.snippet ?? "", /warm lantern/);
       assert.doesNotMatch(results[0]?.snippet ?? "", /Cold opening/);
+      assert.ok((results[0]?.semanticAnchor ?? 0) > 0);
     } finally {
       index.close();
     }

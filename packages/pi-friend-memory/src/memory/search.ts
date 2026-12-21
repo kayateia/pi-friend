@@ -117,6 +117,17 @@ export interface MemorySearchResult {
   modifiedAt?: string;
   provenance?: string;
   snippet: string;
+  /**
+   * Offset in the whitespace-normalised body where the keyword-side snippet
+   * anchor begins — the highest-scoring sentence for the query's terms.
+   * Absent when no query token matched in the body.
+   */
+  snippetAnchor?: number;
+  /**
+   * Offset in the whitespace-normalised body where the semantically matched
+   * chunk begins. Absent for keyword-only results.
+   */
+  semanticAnchor?: number;
   score: number;
   matchedFields: SearchField[];
   /** Raw keyword score before hybrid fusion; absent for semantic-only results. */
@@ -183,8 +194,12 @@ export function searchIndexedFiles(
       continue;
     }
 
+    const snippet = makeSnippet(file, queryTokens, stats);
     results.push({
-      ...baseResult(file, makeSnippet(file, query, queryTokens)),
+      ...baseResult(file, snippet.text),
+      ...(snippet.anchor === undefined
+        ? {}
+        : { snippetAnchor: snippet.anchor }),
       score: score.value,
       matchedFields: score.fields,
       keywordScore: score.value,
@@ -600,37 +615,122 @@ function scoreFile(
   };
 }
 
-/** Produces a compact snippet around the first useful query match. */
+/**
+ * Produces a snippet centred on the best-scoring sentence for the query.
+ *
+ * Classic query-biased summarisation scores sentences by the summed weight of
+ * the query terms they contain and shows the best one; rarity (IDF) is the
+ * weight, because a rare word in a sentence says more about what the document
+ * is claiming there than a common word does. The window is sized to the
+ * fresh-tier injection excerpt (600 characters), 250 before the sentence and
+ * 350 after, and shifts instead of shortening when the sentence is near an edge
+ * of the body. When no query token appears in the body, the snippet is the
+ * head of the body and no anchor is reported.
+ *
+ * Returns the anchor offset in the whitespace-normalised body alongside the
+ * snippet, so the recall pass can centre its own (smaller) excerpt on it.
+ */
 function makeSnippet(
   file: IndexedMarkdownFile,
-  query: string,
-  tokens: string[],
-): string {
+  tokens: readonly string[],
+  stats: CorpusStats,
+): { text: string; anchor?: number } {
   const source = (file.body.trim() || file.title || file.relativePath)
     .replace(/\s+/gu, " ")
     .trim();
-  const normalized = normalize(source);
-  let matchIndex = normalized.indexOf(query);
-  if (matchIndex < 0) {
-    for (const token of tokens) {
-      matchIndex = normalized.indexOf(token);
-      if (matchIndex >= 0) break;
-    }
-  }
-  if (matchIndex < 0) {
-    matchIndex = 0;
-  }
+  const anchor = sentenceAnchor(source, tokens, stats);
+  const matchIndex = anchor ?? 0;
 
-  // Sized to the fresh-tier injection excerpt (600 characters), split so the
-  // match sits a little past the middle of the window: enough context to judge
-  // what a memory says before opening it, without shipping the whole body.
   const radiusBefore = 250;
   const radiusAfter = 350;
-  const start = Math.max(0, matchIndex - radiusBefore);
-  const end = Math.min(source.length, matchIndex + radiusAfter);
-  return `${start > 0 ? "…" : ""}${source.slice(start, end).trim()}${
+  const windowChars = radiusBefore + radiusAfter;
+  const start = Math.min(
+    Math.max(0, matchIndex - radiusBefore),
+    Math.max(0, source.length - windowChars),
+  );
+  const end = Math.min(source.length, start + windowChars);
+  const text = `${start > 0 ? "…" : ""}${source.slice(start, end).trim()}${
     end < source.length ? "…" : ""
   }`;
+  return { text, ...(anchor === undefined ? {} : { anchor }) };
+}
+
+/** Splits whitespace-normalised text into sentences with their start offsets. */
+function splitSentences(
+  source: string,
+): Array<{ text: string; start: number }> {
+  const sentences: Array<{ text: string; start: number }> = [];
+  let index = 0;
+  const boundary = /[.!?]+(?=\s|$)/gu;
+  while (index < source.length) {
+    while (index < source.length && source[index] === " ") {
+      index += 1;
+    }
+    if (index >= source.length) {
+      break;
+    }
+    const start = index;
+    boundary.lastIndex = start;
+    const match = boundary.exec(source);
+    const end = match === null ? source.length : match.index + match[0].length;
+    const text = source.slice(start, end).trim();
+    if (text !== "") {
+      sentences.push({ text, start });
+    }
+    index = end;
+  }
+  return sentences;
+}
+
+/**
+ * Finds the sentence whose query terms carry the most total IDF weight.
+ *
+ * Distinct query terms count once each; a small position nudge lets an earlier
+ * sentence win a tie without letting position overrule evidence. Returns the
+ * sentence's start offset in `source`, or undefined when no query token occurs
+ * in any sentence.
+ */
+function sentenceAnchor(
+  source: string,
+  tokens: readonly string[],
+  stats: CorpusStats,
+): number | undefined {
+  const unique = [...new Set(tokens)];
+  const weights = new Map<string, number>();
+  for (const token of unique) {
+    const df = stats.documentFrequency.get(token) ?? 0;
+    if (df === 0) {
+      continue;
+    }
+    weights.set(
+      token,
+      Math.log(1 + (stats.documentCount - df + 0.5) / (df + 0.5)),
+    );
+  }
+  if (weights.size === 0) {
+    return undefined;
+  }
+
+  const sentences = splitSentences(source);
+  let best: { start: number; score: number } | undefined;
+  sentences.forEach((sentence, index) => {
+    const present = new Set(tokenize(normalize(sentence.text)));
+    let sum = 0;
+    for (const [token, weight] of weights) {
+      if (present.has(token)) {
+        sum += weight;
+      }
+    }
+    if (sum === 0) {
+      return;
+    }
+    const positionNudge = 1 + 0.05 * (1 - index / sentences.length);
+    const score = sum * positionNudge;
+    if (best === undefined || score > best.score) {
+      best = { start: sentence.start, score };
+    }
+  });
+  return best?.start;
 }
 
 /** Normalizes fields consistently for search and matching. */

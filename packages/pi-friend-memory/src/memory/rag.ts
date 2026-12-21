@@ -420,7 +420,15 @@ async function buildRecall(
   }
 
   const now = options.now ?? new Date();
-  const blocks = retrieved.map((entry) => formatMemoryNode(entry, now));
+  const blocks = retrieved.map((entry) =>
+    formatMemoryNode(
+      entry,
+      now,
+      entry.result === undefined
+        ? undefined
+        : selectExcerptAnchor(entry.result, query, modeUsed),
+    ),
+  );
   const { text, selected, used, limit } = fillSection(
     MEMORY_HEADER,
     blocks,
@@ -1036,6 +1044,44 @@ export function formatRagDiagnostics(
   return lines.join("\n");
 }
 
+/**
+ * Query length at or above which a hybrid recall excerpt trusts the semantic
+ * chunk over the keyword sentence.
+ *
+ * The recall query is the whole user turn plus the last assistant turn — a
+ * verbose query, where summed IDF over hundreds of terms is a weak guide to
+ * which sentence matters and the chunk embedding is the more reliable signal.
+ * A short query (a terse message) reads more like a search, so the sentence
+ * anchor is the better one there. 200 characters is a starting point, not a
+ * measured optimum.
+ */
+export const RECALL_HYBRID_ANCHOR_QUERY_CHARS = 200;
+
+/**
+ * Picks which anchor a recalled excerpt should centre on for one result.
+ *
+ * - keyword mode: the keyword-side sentence anchor (the only position there is);
+ * - semantic mode: the matched chunk's start;
+ * - hybrid mode: the semantic chunk anchor when the query is long, the sentence
+ *   anchor when it is short; either falls back to the other when absent.
+ */
+export function selectExcerptAnchor(
+  result: MemorySearchResult,
+  query: string,
+  mode: RagInjectionConfig["mode"],
+): number | undefined {
+  if (mode === "keyword") {
+    return result.snippetAnchor;
+  }
+  if (mode === "semantic") {
+    return result.semanticAnchor;
+  }
+  if (query.length >= RECALL_HYBRID_ANCHOR_QUERY_CHARS) {
+    return result.semanticAnchor ?? result.snippetAnchor;
+  }
+  return result.snippetAnchor ?? result.semanticAnchor;
+}
+
 /** Renders why a link-activated neighbour is in the block. */
 function formatLinkExplanation(activation: LinkActivation): string {
   return `Why recalled: reached from ${activation.seeds.join(", ")} · activation ${activation.score.toFixed(4)}`;
@@ -1052,6 +1098,7 @@ function formatLinkExplanation(activation: LinkActivation): string {
 function formatMemoryNode(
   entry: RetrievedEntry,
   now: Date,
+  excerptAnchor?: number,
 ): RenderedEntry {
   const { node, area } = entry;
   const tier = getTier(node.frontMatter.decay_weight);
@@ -1066,7 +1113,7 @@ function formatMemoryNode(
     node.frontMatter.edited ?? node.frontMatter.created,
     now,
   );
-  const excerpt = summarizeBody(node.body, characters);
+  const excerpt = summarizeBody(node.body, characters, excerptAnchor);
 
   return {
     slug: node.slug,
@@ -1240,15 +1287,39 @@ function normalizeBodyLength(body: string): number {
  * and cannot tell a short memory from a truncated one, which is what the
  * retrieval diagnostic is for.
  */
+/**
+ * Produces the body excerpt for one injected memory.
+ *
+ * With an anchor (a character offset in the whitespace-normalised body), the
+ * excerpt opens around that point — 40% of the budget before it, the rest
+ * after — and shows ellipses where it cut; without one, or when the body fits,
+ * it is the head of the body as before. Anchoring keeps a long memory's point
+ * in the excerpt instead of leaving it past a tier cap that only ever showed
+ * the opening.
+ */
 function summarizeBody(
   body: string,
   charLimit: number,
+  anchor?: number,
 ): { text: string; truncation?: Omit<RagTruncation, "bodyLength"> } {
   const normalized = body.replace(/\s+/gu, " ").trim();
   if (normalized.length <= charLimit) {
     return { text: normalized };
   }
-  const text = `${normalized.slice(0, charLimit - 1).trimEnd()}…`;
+  let start = 0;
+  if (anchor !== undefined && anchor > 0) {
+    const lead = Math.floor(charLimit * 0.4);
+    start = Math.min(
+      Math.max(0, anchor - lead),
+      Math.max(0, normalized.length - charLimit),
+    );
+  }
+  const leading = start > 0;
+  // One character is kept for the trailing ellipsis, and one for the leading
+  // ellipsis when the window starts inside the body.
+  const room = charLimit - 1 - (leading ? 1 : 0);
+  const end = Math.min(normalized.length, start + room);
+  const text = `${leading ? "…" : ""}${normalized.slice(start, end).trimEnd()}…`;
   return {
     text,
     truncation: { excerptChars: text.length, limit: charLimit },

@@ -79,6 +79,62 @@ test("keyword search ranks exact slug, title, tag, and body matches", async () =
   });
 });
 
+test("a snippet keeps its full window when the match sits near either end", async () => {
+  await withTempDir(async (agentDir) => {
+    const { repository, service } = await makeService(agentDir);
+    await repository.store.writeTextFile(
+      "docs/leading.md",
+      `# Leading\n\nA needle sentence first. ${"Filler sentence here. ".repeat(120)}\n`,
+    );
+    await repository.store.writeTextFile(
+      "docs/trailing.md",
+      `# Trailing\n\n${"Filler sentence here. ".repeat(120)}A needle sentence last.\n`,
+    );
+
+    const results = await service.search({ query: "needle", mode: "keyword" });
+    const leading = results.find((r) => r.relativePath === "docs/leading.md");
+    const trailing = results.find((r) => r.relativePath === "docs/trailing.md");
+    assert.ok(leading && trailing);
+    assert.match(leading.snippet, /needle/u);
+    assert.match(trailing.snippet, /needle/u);
+    assert.ok(
+      leading.snippet.replaceAll("…", "").length >= 590,
+      `leading snippet was ${leading.snippet.length} characters`,
+    );
+    assert.ok(
+      trailing.snippet.replaceAll("…", "").length >= 590,
+      `trailing snippet was ${trailing.snippet.length} characters`,
+    );
+  });
+});
+
+test("a snippet anchors on the sentence with the rarest query term, not the first token", async () => {
+  await withTempDir(async (agentDir) => {
+    const { repository, service } = await makeService(agentDir);
+    const speaker = [{ name: "Aisling", confident: true }];
+    await service.add({
+      title: "Aria note",
+      type: "fact",
+      body: "Aria said thank you.",
+      speaker,
+    });
+    await service.add({
+      title: "Harbour log",
+      type: "event",
+      body: `Aria said good morning. ${"The weather was calm. ".repeat(60)}A zeppelin drifted over the harbour.`,
+      speaker,
+    });
+
+    const [result] = await service.search({ query: "Aria zeppelin", mode: "keyword" });
+    assert.ok(result);
+    // The first query token ("aria") is common across the corpus and sits in
+    // the opening sentence; "zeppelin" is rare and carries the evidence, so
+    // the window opens on its sentence instead.
+    assert.match(result.snippet, /zeppelin/u);
+    assert.ok((result.snippetAnchor ?? 0) > 600);
+  });
+});
+
 test("search finds ordinary documents and returns typed results", async () => {
   await withTempDir(async (agentDir) => {
     const { repository, service } = await makeService(agentDir);
