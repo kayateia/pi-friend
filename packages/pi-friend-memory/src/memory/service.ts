@@ -7,6 +7,7 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import { promises as fs } from "node:fs";
 import {
   formatErrorChain,
   isDebugEnabled,
@@ -51,7 +52,7 @@ import {
  * all memory services in this process.
  */
 const mutationQueues = new Map<string, Promise<void>>();
-import { buildMemoryDocumentIndex } from "./indexer.ts";
+import { buildIndexedMarkdownFile } from "./indexer.ts";
 import type { IndexedMarkdownFile } from "./indexer.ts";
 import { searchHybrid } from "./hybrid-search.ts";
 import type { EmbeddingProvider } from "./embedding.ts";
@@ -245,6 +246,23 @@ export class MemoryNodeService {
   private readonly externalIndex: ExternalIndexSource | undefined;
   private readonly mergeWriter: MergeWriter | undefined;
   private readonly lockContext = new AsyncLocalStorage<boolean>();
+  /**
+   * Parsed index entries from the previous corpus build, keyed by absolute
+   * path and validated by the file's stat fingerprint. Unchanged files are
+   * reused by identity, so the search caches keyed on the entry object
+   * (tokenized fields) and on the corpus array (statistics) stay warm between
+   * searches and between turns.
+   */
+  private readonly searchIndexCache = new Map<
+    string,
+    { fingerprint: string; file: IndexedMarkdownFile }
+  >();
+  /**
+   * The last corpus handed out, returned again by identity while nothing has
+   * changed. Array identity is what the keyword scorer's statistics cache uses
+   * as its corpus generation.
+   */
+  private searchFilesSnapshot: IndexedMarkdownFile[] | undefined;
 
   constructor(
     repository: MemoryNodeRepository,
@@ -524,9 +542,7 @@ export class MemoryNodeService {
         ? cleaned
         : { ...cleaned, kinds: kindsForCorpus(cleaned.corpus) };
 
-    const index = audit.files
-      ? [...audit.files]
-      : await this.buildSearchIndex();
+    const index = audit.files ?? (await this.buildSearchIndex());
     const mode = options.mode ?? this.store.config.search.defaultMode;
     const vectorOptions = {
       chunkSize: this.store.config.vector.chunkSize,
@@ -601,8 +617,7 @@ export class MemoryNodeService {
     /** A corpus already built for this turn; see {@link searchFiles}. */
     files?: readonly IndexedMarkdownFile[];
   }): Promise<RecentMemory[]> {
-    const files =
-      options.files ?? (await buildMemoryDocumentIndex(this.repository.store));
+    const files = options.files ?? (await this.buildSearchIndex());
     const now = (options.now ?? this.now()).getTime();
 
     const dated = files.flatMap((file) => {
@@ -1864,9 +1879,11 @@ export class MemoryNodeService {
   /**
    * Builds the corpus a search runs over, for a caller doing several in a turn.
    *
-   * Each call re-reads and re-parses the store, so a caller that searches more
-   * than once should take this once and pass the result through
-   * `SearchAuditOptions.files`.
+   * A caller that searches more than once should take this once and pass the
+   * result through `SearchAuditOptions.files`. Each call lists and stats the
+   * store, but only files whose stat fingerprint has moved are re-read and
+   * re-parsed; unchanged files keep their previous entry object, and the same
+   * array comes back until something changes.
    */
   async searchFiles(): Promise<IndexedMarkdownFile[]> {
     return this.buildSearchIndex();
@@ -1874,20 +1891,57 @@ export class MemoryNodeService {
 
   /** Builds the in-memory search corpus from memory files and imports. */
   private async buildSearchIndex(): Promise<IndexedMarkdownFile[]> {
-    const memoryFiles = await buildMemoryDocumentIndex(this.repository.store);
+    const store = this.repository.store;
+    const stored = await store.listMarkdownFiles();
+    const seen = new Set<string>();
+    const memoryFiles = await Promise.all(
+      stored.map(async (entry): Promise<IndexedMarkdownFile | undefined> => {
+        const fingerprint = await fileFingerprint(entry.absolutePath);
+        if (fingerprint === undefined) {
+          // The file vanished between listing and stat; the next build will not
+          // see it and its cache entry is pruned below.
+          return undefined;
+        }
+        seen.add(entry.absolutePath);
+        const cached = this.searchIndexCache.get(entry.absolutePath);
+        if (cached !== undefined && cached.fingerprint === fingerprint) {
+          return cached.file;
+        }
+        const file = await buildIndexedMarkdownFile(store, entry);
+        this.searchIndexCache.set(entry.absolutePath, { fingerprint, file });
+        return file;
+      }),
+    );
+    for (const absolutePath of this.searchIndexCache.keys()) {
+      if (!seen.has(absolutePath)) {
+        this.searchIndexCache.delete(absolutePath);
+      }
+    }
     await this.externalIndex?.refresh();
     const filesByPath = new Map<string, IndexedMarkdownFile>();
     for (const file of memoryFiles) {
-      filesByPath.set(file.absolutePath, file);
+      if (file !== undefined) {
+        filesByPath.set(file.absolutePath, file);
+      }
     }
     for (const file of this.externalIndex?.getFiles() ?? []) {
       if (!filesByPath.has(file.absolutePath)) {
         filesByPath.set(file.absolutePath, file);
       }
     }
-    return [...filesByPath.values()].sort((left, right) =>
+    const sorted = [...filesByPath.values()].sort((left, right) =>
       left.relativePath.localeCompare(right.relativePath),
     );
+    const previous = this.searchFilesSnapshot;
+    if (
+      previous !== undefined &&
+      previous.length === sorted.length &&
+      previous.every((file, index) => file === sorted[index])
+    ) {
+      return previous;
+    }
+    this.searchFilesSnapshot = sorted;
+    return sorted;
   }
 
 }
@@ -1967,6 +2021,33 @@ function memorySignature(title: string, body: string): string {
     .toLowerCase()
     .replace(/\s+/gu, " ")
     .trim();
+}
+
+/**
+ * Returns a stat fingerprint for one indexed file, or undefined if it is gone.
+ *
+ * Nanoseconds rather than milliseconds so a same-size rewrite in the same tick
+ * still reads as a change; inode and ctime catch a replace-by-rename.
+ */
+async function fileFingerprint(absolutePath: string): Promise<string | undefined> {
+  try {
+    const stat = await fs.stat(absolutePath, { bigint: true });
+    return `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+  } catch (error) {
+    if (getErrorCode(error) === "ENOENT") {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+/** Returns the POSIX error code carried by a thrown value, when there is one. */
+function getErrorCode(error: unknown): string | undefined {
+  if (typeof error !== "object" || error === null || !("code" in error)) {
+    return undefined;
+  }
+  const code = error.code;
+  return typeof code === "string" ? code : undefined;
 }
 
 /** Deduplicates values while preserving their first-seen order. */

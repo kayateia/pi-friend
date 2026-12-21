@@ -30,7 +30,7 @@ const CANDIDATE_LIMIT = 25;
  * deduplicated by canonical source path.
  */
 export async function searchHybrid(
-  files: IndexedMarkdownFile[],
+  files: readonly IndexedMarkdownFile[],
   options: MemorySearchOptions,
   provider: EmbeddingProvider,
   index: VectorIndex,

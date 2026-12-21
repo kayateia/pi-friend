@@ -7,6 +7,7 @@
  */
 
 import assert from "node:assert/strict";
+import { promises as fs } from "node:fs";
 import test from "node:test";
 import { MemoryNodeRepository } from "../../src/memory/repository.ts";
 import { MemoryNodeService } from "../../src/memory/service.ts";
@@ -651,5 +652,76 @@ test("an exact slug beats a body matching every word", async () => {
     // though the other memory repeats every term in its body.
     assert.equal(results[0]?.slug, "aria-first-words");
     assert.ok(results[0]?.matchedFields.includes("slug"));
+  });
+});
+
+test("the search corpus is reused by identity until a file changes", async () => {
+  await withTempDir(async (agentDir) => {
+    const { service } = await makeService(agentDir);
+    await service.add({
+      slug: "lantern",
+      title: "Lantern",
+      type: "fact",
+      body: "The lantern glows by the door.",
+      speaker: [{ name: "Aisling", confident: true }],
+    });
+    await service.add({
+      slug: "other",
+      title: "Other",
+      type: "fact",
+      body: "Unrelated notebook entry.",
+      speaker: [{ name: "Aisling", confident: true }],
+    });
+
+    const before = await service.searchFiles();
+    const again = await service.searchFiles();
+    assert.equal(again, before, "unchanged corpus returns the same array");
+
+    await service.edit("lantern", { body: "The lantern flickers by the door." });
+    const afterEdit = await service.searchFiles();
+    assert.notEqual(afterEdit, before, "a changed file produces a new corpus");
+    const changedBefore = before.find((file) => file.slug === "lantern");
+    const changedAfter = afterEdit.find((file) => file.slug === "lantern");
+    assert.notEqual(changedAfter, changedBefore, "the edited entry is rebuilt");
+    assert.equal(
+      afterEdit.find((file) => file.slug === "other"),
+      before.find((file) => file.slug === "other"),
+      "unchanged entries keep their object identity",
+    );
+
+    const found = await service.search({ query: "flickers", mode: "keyword" });
+    assert.equal(found[0]?.slug, "lantern");
+    const stale = await service.search({ query: "glows", mode: "keyword" });
+    assert.equal(stale.length, 0, "a stale body does not match a cached copy");
+  });
+});
+
+test("an out-of-band file write invalidates the cached corpus entry", async () => {
+  await withTempDir(async (agentDir) => {
+    const { service } = await makeService(agentDir);
+    await service.add({
+      slug: "notebook",
+      title: "Notebook",
+      type: "fact",
+      body: "alpha appears here.",
+      speaker: [{ name: "Aisling", confident: true }],
+    });
+    const before = await service.searchFiles();
+    const entry = before.find((file) => file.slug === "notebook");
+    assert.ok(entry !== undefined);
+    const text = await fs.readFile(entry.absolutePath, "utf8");
+    // Same character count, written directly rather than through the service.
+    await fs.writeFile(
+      entry.absolutePath,
+      text.replace("alpha", "bravo"),
+      "utf8",
+    );
+
+    const after = await service.searchFiles();
+    assert.notEqual(after, before);
+    assert.match(
+      after.find((file) => file.slug === "notebook")?.body ?? "",
+      /bravo/,
+    );
   });
 });

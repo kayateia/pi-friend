@@ -22,7 +22,7 @@ import {
   parseMemoryNodeFile,
   type MemorySpeaker,
 } from "./schema.ts";
-import type { MemoryStore } from "./store.ts";
+import type { MemoryStore, StoredMarkdownFile } from "./store.ts";
 
 /** One Markdown file prepared for keyword search. */
 export interface IndexedMarkdownFile {
@@ -64,55 +64,58 @@ export async function buildMemoryDocumentIndex(
 ): Promise<IndexedMarkdownFile[]> {
   const files = await store.listMarkdownFiles();
   return Promise.all(
-    files.map(async (file): Promise<IndexedMarkdownFile> => {
-      const text = await store.readTextFile(file.relativePath);
+    files.map((file) => buildIndexedMarkdownFile(store, file)),
+  );
+}
 
-      if (file.kind !== "document") {
-        try {
-          const node = parseMemoryNodeFile(text, {
-            kind: file.kind,
-            relativePath: file.relativePath,
-          });
-          // When the content last changed. `edited` is set by every operation
-          // that rewrites a node — an edit, a merge, a promotion, a restore —
-          // and the schema rejects an `edited` earlier than `created`, so this
-          // is "whichever is later" without needing to compare them.
-          const modifiedAt = toIsoInstant(
-            node.frontMatter.edited ?? node.frontMatter.created,
-          );
-          return {
-            absolutePath: file.absolutePath,
-            relativePath: file.relativePath,
-            storageKind: file.kind,
-            kind: file.kind,
-            slug: node.slug,
-            title: node.frontMatter.title,
-            type: node.frontMatter.type,
-            status: node.frontMatter.status,
-            decayWeight: node.frontMatter.decay_weight,
-            ...(node.frontMatter.speaker.length === 0
-              ? {}
-              : { speaker: node.frontMatter.speaker.map((entry) => ({
-                  ...entry,
-                })) }),
-            tags: [...node.frontMatter.tags],
-            links: [...node.frontMatter.links],
-            body: node.body,
-            ...(modifiedAt === undefined ? {} : { modifiedAt }),
-          };
-        } catch (error) {
-          if (!(error instanceof MemorySchemaError)) {
-            throw error;
-          }
+/**
+ * Builds one indexed entry from a listed store file.
+ *
+ * Exported so a caller that keeps its own validated cache can rebuild just
+ * the files that changed without re-reading the whole store.
+ */
+export async function buildIndexedMarkdownFile(
+  store: MemoryStore,
+  file: StoredMarkdownFile,
+): Promise<IndexedMarkdownFile> {
+  const text = await store.readTextFile(file.relativePath);
 
-          return buildDocumentIndexEntry(
-            text,
-            file.absolutePath,
-            file.relativePath,
-            file.kind,
-            error.message,
-          );
-        }
+  if (file.kind !== "document") {
+    try {
+      const node = parseMemoryNodeFile(text, {
+        kind: file.kind,
+        relativePath: file.relativePath,
+      });
+      // When the content last changed. `edited` is set by every operation
+      // that rewrites a node — an edit, a merge, a promotion, a restore —
+      // and the schema rejects an `edited` earlier than `created`, so this
+      // is "whichever is later" without needing to compare them.
+      const modifiedAt = toIsoInstant(
+        node.frontMatter.edited ?? node.frontMatter.created,
+      );
+      return {
+        absolutePath: file.absolutePath,
+        relativePath: file.relativePath,
+        storageKind: file.kind,
+        kind: file.kind,
+        slug: node.slug,
+        title: node.frontMatter.title,
+        type: node.frontMatter.type,
+        status: node.frontMatter.status,
+        decayWeight: node.frontMatter.decay_weight,
+        ...(node.frontMatter.speaker.length === 0
+          ? {}
+          : { speaker: node.frontMatter.speaker.map((entry) => ({
+              ...entry,
+            })) }),
+        tags: [...node.frontMatter.tags],
+        links: [...node.frontMatter.links],
+        body: node.body,
+        ...(modifiedAt === undefined ? {} : { modifiedAt }),
+      };
+    } catch (error) {
+      if (!(error instanceof MemorySchemaError)) {
+        throw error;
       }
 
       return buildDocumentIndexEntry(
@@ -120,8 +123,16 @@ export async function buildMemoryDocumentIndex(
         file.absolutePath,
         file.relativePath,
         file.kind,
+        error.message,
       );
-    }),
+    }
+  }
+
+  return buildDocumentIndexEntry(
+    text,
+    file.absolutePath,
+    file.relativePath,
+    file.kind,
   );
 }
 
