@@ -345,22 +345,22 @@ The diagnostic reads `client-state.json` from `PI_WEB_DATA_DIR`, defaulting to
 
 ## Development
 
-From the monorepo root:
+From this package directory, using its own dependencies:
 
 ```sh
 npm install
-npm run typecheck --workspace pi-friend-prompt
-npm test --workspace pi-friend-prompt
+npm run typecheck
+npm test
 ```
 
 Load directly:
 
 ```sh
-pi --extension ./packages/pi-friend-prompt/index.ts
+pi --extension ./index.ts
 ```
 
 Install from the package directory:
 
 ```sh
-pi install ./packages/pi-friend-prompt
+pi install ./
 ```

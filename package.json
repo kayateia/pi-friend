@@ -3,12 +3,9 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "workspaces": [
-    "packages/*"
-  ],
   "scripts": {
-    "typecheck": "npm run typecheck --workspaces --if-present",
-    "test": "npm test --workspaces --if-present"
+    "typecheck": "npm --prefix packages/pi-friend-memory run typecheck && npm --prefix packages/pi-friend-prompt run typecheck",
+    "test": "npm --prefix packages/pi-friend-memory test && npm --prefix packages/pi-friend-prompt test"
   },
   "engines": {
     "node": ">=22.19.0"

@@ -33,13 +33,19 @@ for the prompt configuration.
 
 ## Development
 
-Install all workspace dependencies from the repository root:
+Each package stands on its own: it has its own `package.json`, its own
+`package-lock.json` and its own `node_modules`, so it can be installed,
+mounted or published without the parent directory. The repository root has no
+dependencies; it only runs the per-package scripts.
+
+Install a package's dependencies from its own directory:
 
 ```sh
-npm install
+cd packages/pi-friend-memory && npm install
+cd packages/pi-friend-prompt && npm install
 ```
 
-Type-check and test every package:
+Type-check and test every package from the repository root:
 
 ```sh
 npm run typecheck
@@ -49,10 +55,10 @@ npm test
 Work on one package:
 
 ```sh
-npm test --workspace pi-friend-memory
-npm run typecheck --workspace pi-friend-memory
-npm test --workspace pi-friend-prompt
-npm run typecheck --workspace pi-friend-prompt
+npm --prefix packages/pi-friend-memory test
+npm --prefix packages/pi-friend-memory run typecheck
+npm --prefix packages/pi-friend-prompt test
+npm --prefix packages/pi-friend-prompt run typecheck
 ```
 
 ## Using the memory extension
