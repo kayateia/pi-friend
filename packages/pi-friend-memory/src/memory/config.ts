@@ -109,6 +109,27 @@ export interface RecencyInjectionConfig {
   lastN: number;
 }
 
+/**
+ * Configuration for the Lived section: experiences, rendered by date.
+ *
+ * Recall answers "what do I know that bears on this" and the recently section
+ * answers "what have I been doing"; this one answers a third question — "what
+ * have I been there for". It carries no query and no relevance ranking: an
+ * experience arrives because it happened, not because the current message
+ * resembles it.
+ */
+export interface LivedInjectionConfig {
+  enabled: boolean;
+  /** Same meaning as `injection.position`: 0 is the current user turn. */
+  position: number;
+  /** Budget for the section's excerpts alone. Metadata rides outside it. */
+  maxChars: number;
+  /** Eligible when `edited ?? created` is within this many seconds. 0 disables. */
+  maxAgeSeconds: number;
+  /** Eligible when it is among the newest N experiences by the same date. 0 disables. */
+  lastN: number;
+}
+
 /** Configuration for periodic conversation capture into staging. */
 export interface AutoCaptureConfig {
   enabled: boolean;
@@ -324,6 +345,7 @@ export interface MemoryConfig {
   indexExclude: string[];
   injection: RagInjectionConfig;
   recencyInjection: RecencyInjectionConfig;
+  livedInjection: LivedInjectionConfig;
   autoCapture: AutoCaptureConfig;
   sweep: SweepConfig;
   merge: MergeConfig;
@@ -396,6 +418,23 @@ export function defaultRecencyInjectionConfig(): RecencyInjectionConfig {
     maxChars: 3_000,
     maxAgeSeconds: 86_400,
     lastN: 8,
+  };
+}
+
+/**
+ * Returns the default Lived policy.
+ *
+ * A week and a floor of the five newest, a union as the recency pool is: a
+ * quiet week still shows the last things that happened, and a busy one does
+ * not drown the block.
+ */
+export function defaultLivedInjectionConfig(): LivedInjectionConfig {
+  return {
+    enabled: true,
+    position: -1,
+    maxChars: 1_500,
+    maxAgeSeconds: 604_800,
+    lastN: 5,
   };
 }
 
@@ -545,6 +584,7 @@ export function parseMemoryConfig(
       search: defaultSearchConfig(),
       injection: defaultRagInjectionConfig(),
       recencyInjection: defaultRecencyInjectionConfig(),
+      livedInjection: defaultLivedInjectionConfig(),
       autoCapture: defaultAutoCaptureConfig(),
       sweep: defaultSweepConfig(),
       merge: defaultMergeConfig(),
@@ -620,6 +660,11 @@ export function parseMemoryConfig(
       configPath,
       warnings,
     ),
+    livedInjection: parseLivedInjection(
+      memoryConfig.lived_injection,
+      configPath,
+      warnings,
+    ),
     autoCapture: parseAutoCapture(
       memoryConfig.auto_capture,
       configPath,
@@ -661,6 +706,7 @@ export async function loadMemoryConfig(
         search: defaultSearchConfig(),
         injection: defaultRagInjectionConfig(),
         recencyInjection: defaultRecencyInjectionConfig(),
+        livedInjection: defaultLivedInjectionConfig(),
         autoCapture: defaultAutoCaptureConfig(),
         sweep: defaultSweepConfig(),
         merge: defaultMergeConfig(),
@@ -957,6 +1003,111 @@ function parseRecencyInjection(
   if (config.maxAgeSeconds === 0 && config.lastN === 0) {
     throw new MemoryConfigError(
       `${configPath}: memory.recency_injection needs max_age_seconds or last_n (or both); with both at 0 nothing could ever be eligible.`,
+    );
+  }
+
+  return config;
+}
+
+/**
+ * Parses the Lived section's settings.
+ *
+ * `max_age_seconds` and `last_n` are a union, as the recency pool is: an
+ * experience is eligible when it falls inside the age window or among the
+ * newest N. Both zero is a configuration error for the same reason — a section
+ * that can never hold anything is a mistake, not a preference.
+ */
+function parseLivedInjection(
+  value: unknown,
+  configPath: string,
+  warnings: string[],
+): LivedInjectionConfig {
+  const config = defaultLivedInjectionConfig();
+  if (value === undefined) {
+    return config;
+  }
+  if (!isRecord(value)) {
+    throw new MemoryConfigError(
+      `${configPath}: memory.lived_injection must be a YAML object.`,
+    );
+  }
+  collectUnknownKeys(
+    value,
+    "lived_injection",
+    `${configPath}: memory.lived_injection`,
+    warnings,
+  );
+
+  if (value.enabled !== undefined) {
+    if (typeof value.enabled !== "boolean") {
+      throw new MemoryConfigError(
+        `${configPath}: memory.lived_injection.enabled must be a boolean.`,
+      );
+    }
+    config.enabled = value.enabled;
+  }
+
+  if (value.position !== undefined) {
+    if (typeof value.position !== "number" || !Number.isInteger(value.position)) {
+      throw new MemoryConfigError(
+        `${configPath}: memory.lived_injection.position must be zero or a negative integer.`,
+      );
+    }
+    if (value.position > 0) {
+      warnings.push(
+        `${configPath}: memory.lived_injection.position must be zero or a negative integer; ${value.position} is treated as 0.`,
+      );
+      config.position = 0;
+    } else {
+      config.position = value.position;
+    }
+  }
+
+  if (value.max_chars !== undefined) {
+    if (
+      typeof value.max_chars !== "number" ||
+      !Number.isInteger(value.max_chars) ||
+      value.max_chars < 200 ||
+      value.max_chars > 50_000
+    ) {
+      throw new MemoryConfigError(
+        `${configPath}: memory.lived_injection.max_chars must be an integer from 200 to 50000.`,
+      );
+    }
+    config.maxChars = value.max_chars;
+  }
+
+  if (value.max_age_seconds !== undefined) {
+    if (
+      typeof value.max_age_seconds !== "number" ||
+      !Number.isInteger(value.max_age_seconds) ||
+      value.max_age_seconds < 0 ||
+      value.max_age_seconds > 315_360_000
+    ) {
+      throw new MemoryConfigError(
+        `${configPath}: memory.lived_injection.max_age_seconds must be an integer number of seconds from 0 to 315360000; 0 disables the age window.`,
+      );
+    }
+    config.maxAgeSeconds = value.max_age_seconds;
+  }
+
+  if (value.last_n !== undefined) {
+    if (
+      typeof value.last_n !== "number" ||
+      !Number.isInteger(value.last_n) ||
+      value.last_n < 0 ||
+      value.last_n > 1_000
+    ) {
+      throw new MemoryConfigError(
+        `${configPath}: memory.lived_injection.last_n must be an integer from 0 to 1000; 0 disables the count floor.`,
+      );
+    }
+    config.lastN = value.last_n;
+  }
+
+  if (config.maxAgeSeconds === 0 && config.lastN === 0) {
+    throw new MemoryConfigError(
+      `${configPath}: memory.lived_injection needs max_age_seconds or last_n (or both); with both at 0 nothing could ever be eligible.`,
     );
   }
 
@@ -1665,6 +1816,7 @@ const KNOWN_KEYS = {
     "vector",
     "injection",
     "recency_injection",
+    "lived_injection",
     "auto_capture",
     "sweep",
     "merge",
@@ -1684,6 +1836,13 @@ const KNOWN_KEYS = {
     "position",
     "mode",
     "limit",
+    "max_chars",
+    "max_age_seconds",
+    "last_n",
+  ],
+  lived_injection: [
+    "enabled",
+    "position",
     "max_chars",
     "max_age_seconds",
     "last_n",

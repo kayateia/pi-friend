@@ -12,13 +12,13 @@ import test from "node:test";
 import {
   buildCapturePrompt,
   buildCaptureWindow,
+  CAPTURE_TYPES,
   captureStartIndex,
   parseCaptureResponse,
   recentTurnStart,
   serializeCaptureTranscript,
 } from "../../src/memory/capture.ts";
 import { CAPTURE_SYSTEM_PROMPT } from "../../src/memory/prompts.ts";
-import { MEMORY_TYPES, isQuarantinedMemoryType } from "../../src/memory/schema.ts";
 
 test("capture transcript includes user and person-authored custom text, and omits binary data", () => {
   const entries: SessionEntry[] = [
@@ -150,10 +150,9 @@ test("the capture prompt offers exactly the capture-capable memory types", () =>
   const offered = [...line.matchAll(/`([a-z-]+)`/gu)]
     .map((match) => match[1])
     .filter((value) => value !== "type");
-  const expected = MEMORY_TYPES.filter(
-    (type) => !isQuarantinedMemoryType(type),
-  );
-  assert.deepEqual(offered, expected);
+  // The capture vocabulary, not every non-quarantined type: `experience` is
+  // written by hand and is not a capture candidate's to choose.
+  assert.deepEqual(offered, [...CAPTURE_TYPES]);
 });
 
 test("capture prompt carries the transcript guard and candidate limit", () => {

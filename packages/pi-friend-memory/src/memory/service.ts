@@ -85,6 +85,8 @@ export interface MemoryAddInput {
   emotionalFlavour?: string;
   tags?: string[];
   links?: string[];
+  /** The thread an experience left open, in one sentence. */
+  openThread?: string;
   /** Origin recorded for this creation, appended to the node's `sources`. */
   origin?: MemorySource;
 }
@@ -99,6 +101,8 @@ export interface MemoryEditInput {
   emotionalFlavour?: string;
   tags?: string[];
   links?: string[];
+  /** Replacement open thread; an empty string clears the field. */
+  openThread?: string;
   /**
    * Origin recorded when this edit changes the memory's substance. A
    * metadata-only edit writes no record: nothing about where the memory came
@@ -784,6 +788,9 @@ export class MemoryNodeService {
           emotional_flavour: input.emotionalFlavour ?? "neutral",
           tags: input.tags ?? [],
           links: input.links ?? [],
+          ...(input.openThread === undefined || input.openThread.trim() === ""
+            ? {}
+            : { open_thread: input.openThread.trim() }),
           sources: input.origin === undefined ? [] : [{ ...input.origin }],
         },
       };
@@ -1171,6 +1178,7 @@ export class MemoryNodeService {
         input.emotionalFlavour,
         input.tags,
         input.links,
+        input.openThread,
       ].some((value) => value !== undefined);
       if (!hasEdit) {
         throw new MemoryServiceError("No memory fields were supplied to edit.");
@@ -1193,7 +1201,7 @@ export class MemoryNodeService {
       if (input.tags !== undefined) frontMatter.tags = input.tags;
       if (input.links !== undefined) frontMatter.links = input.links;
 
-      // The three fields that change what the memory claims. Each is compared
+      // The fields that change what the memory claims. Each is compared
       // rather than merely supplied: sending back the value the node already
       // has is a write, not a change, and it must not look like one.
       let substantive = false;
@@ -1206,6 +1214,18 @@ export class MemoryNodeService {
         const speaker = this.speakersFor(input.speaker, node.slug);
         frontMatter.speaker = speaker;
         if (!sameSpeakers(speaker, node.frontMatter.speaker)) {
+          substantive = true;
+        }
+      }
+      if (input.openThread !== undefined) {
+        const openThread = input.openThread.trim();
+        if (openThread === "") {
+          if (frontMatter.open_thread !== undefined) {
+            delete frontMatter.open_thread;
+            substantive = true;
+          }
+        } else if (openThread !== frontMatter.open_thread) {
+          frontMatter.open_thread = openThread;
           substantive = true;
         }
       }

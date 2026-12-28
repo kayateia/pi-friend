@@ -403,7 +403,7 @@ Pi reads the extension entry point from the `pi.extensions` field in
   that, and a speaker tag scores attribution once per distinct name.
 - `memory_list` browses the store without a query, newest first: slug, title,
   type, attribution, modified date and body. `type` takes `fact`, `preference`,
-  `event`, `person-note` or `dream`; when it is omitted every type except
+  `event`, `person-note`, `experience` or `dream`; when it is omitted every type except
   quarantined ones is listed, which today means everything but dreams, so
   dreams are read back by asking for `type: dream`. `since` and `until` use the
   same dates as `memory_search`. Bodies are clamped to `body_chars` characters
@@ -425,7 +425,7 @@ handling can update both sides of the relationship atomically.
 
 ## What gets injected
 
-Two sections, answering different questions over the same store.
+Three sections, answering different questions over the same store.
 
 Recall is the one described below: memories ranked by relevance to the message,
 each with a `Why recalled:` explanation.
@@ -441,14 +441,24 @@ each entry carries its local date and age (labelled `edited` when the record has
 one, `created` otherwise). No per-entry explanation: the date is the
 explanation, and the eligibility rule and score are in `/memory-last-rag`.
 
-Both sections share one `<pi-friend-memory>` block when their positions match
-(the default), Recently first; when they differ, each is its own block in its
-own user turn. Each has its own `max_chars`. A memory chosen by both is shown
-once, under Recalled.
+Lately answers *what have I been there for*. Its members are nodes of type
+`experience` — moments written by hand from the inside: who was there, what
+happened, what it meant, what it changed, how it felt, and what it left open — and it takes them by date alone, as the union of the
+age window and the newest N that recency uses. No query takes part: an
+experience arrives because it happened, not because the message resembles it.
+The budget is spent newest-first so a tight cap keeps the latest moments, and
+the survivors are rendered chronologically; an `open_thread`, when the node has
+one, prints below the scene as `Left open: …`. Experiences are kept out of the
+Recently pool, and one already shown under Recalled is not repeated here.
 
-The recency pass is read-only. It moves no counters and leaves no access-log
-entry, because reading memories to describe them is neither a use nor a search
-anyone made.
+All three sections share one `<pi-friend-memory>` block when their positions
+match (the default), in the order Lately, Recently, Recalled; when they differ,
+each is its own block in its own user turn. Each has its own `max_chars`. A
+memory chosen by more than one pass is shown once, under Recalled.
+
+The recency and lived passes are read-only. They move no counters and leave no
+access-log entry, because reading memories to describe them is neither a use
+nor a search anyone made.
 
 ## Speaker tags
 
@@ -737,7 +747,8 @@ WEB shows its output as command output, because the handler reports through
 It also reports the recency pass: how many memories the date conditions
 admitted, the mode it ranked them with, and for each one its eligibility reason
 (inside the age window, among the newest N, or both), its rank in the pool, its
-score, its date, and whether it reached the prompt.
+score, its date, and whether it reached the prompt — and the lived pass: how
+many experiences were eligible, each one's date, and whether it was injected.
 
 `memory_last_rag` returns the same report as a tool, for when a conversation
 rightly includes the numbers. The command is the cheap path; the tool exists

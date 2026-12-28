@@ -15,13 +15,22 @@ import {
   splitMarkdownFrontMatter,
 } from "./frontmatter.ts";
 
-/** Approved semantic categories for memory nodes. */
+/**
+ * Approved semantic categories for memory nodes.
+ *
+ * `experience` is a moment lived from the inside — written by someone who was
+ * there, in the present of it, with what it was like and what it left open —
+ * as distinct from a `fact` (true whether or not anyone was in the room) and
+ * an `event` (something that happened, observed from outside). It is written
+ * by hand: auto-capture never produces one.
+ */
 export const MEMORY_TYPES = [
   "dream",
   "fact",
   "preference",
   "event",
   "person-note",
+  "experience",
 ] as const;
 
 /** One approved memory node type. */
@@ -107,6 +116,15 @@ export interface MemoryNodeFrontMatter {
   sources: MemorySource[];
   edited?: string;
   /**
+   * The thread a moment left open, in one sentence, when it left one.
+   *
+   * An experience is not a closed claim: it has a place in time it came from
+   * and something it still owes. Kept as its own field rather than folded into
+   * the body so the renderer can show it under the scene and a reader can find
+   * it without reading past the excerpt cap.
+   */
+  open_thread?: string;
+  /**
    * History-only fields, present in files under `history/` and never expected
    * on a live node. See {@link HISTORY_FRONT_MATTER_KEYS}.
    */
@@ -172,6 +190,7 @@ const FRONT_MATTER_KEYS = new Set([
   "links",
   "sources",
   "edited",
+  "open_thread",
 ]);
 
 /**
@@ -340,6 +359,10 @@ export function validateMemoryNodeFrontMatter(
     value.history_children === undefined
       ? undefined
       : parseSlugList(value.history_children, "history_children", slug);
+  const openThread =
+    value.open_thread === undefined
+      ? undefined
+      : requireNonEmptyString(value.open_thread, "open_thread", slug);
 
   if (Date.parse(lastUsed) < Date.parse(created)) {
     throw new MemorySchemaError(
@@ -369,6 +392,7 @@ export function validateMemoryNodeFrontMatter(
     links,
     sources,
     ...(edited === undefined ? {} : { edited }),
+    ...(openThread === undefined ? {} : { open_thread: openThread }),
     ...(historyReason === undefined ? {} : { history_reason: historyReason }),
     ...(historyConflict === undefined
       ? {}
@@ -487,6 +511,9 @@ export function serializeMemoryNode(node: ParsedMemoryNode): string {
     links: frontMatter.links,
     sources: frontMatter.sources,
     ...(frontMatter.edited === undefined ? {} : { edited: frontMatter.edited }),
+    ...(frontMatter.open_thread === undefined
+      ? {}
+      : { open_thread: frontMatter.open_thread }),
     ...(frontMatter.history_reason === undefined
       ? {}
       : { history_reason: frontMatter.history_reason }),

@@ -345,7 +345,7 @@ export function registerMemoryTools(
     label: "Memory Add",
     description: [
       "Create one canonical memory node about a single topic.",
-      "Use this when someone asks you to remember something or when a durable preference, fact, event, or relational detail should persist.",
+      "Use this when someone asks you to remember something or when a durable preference, fact, event, relational detail, or experience should persist.",
       "Provide speaker attribution for the humans and other non-AI participants who supplied the information — attribution is part of what the memory claims, not decoration. AI agents belong in agents, not speaker.",
       "The slug is derived from the title unless an explicit slug is supplied. It is permanent: no tool renames a memory, and an explicit slug that is already taken is an error rather than a new memory.",
     ].join("\n"),
@@ -358,7 +358,8 @@ export function registerMemoryTools(
           "The memory itself: one coherent fact, a few hundred characters (aim for ≤ 600). A body that has to say two unrelated things is two memories.",
       }),
       type: StringEnum(ADDABLE_MEMORY_TYPES, {
-        description: "Semantic category for the memory.",
+        description:
+          "Semantic category for the memory. Use `experience` for a moment you were there for: write it from inside as a scene — who was there, what happened, what it meant, what it changed in you, how it felt.",
       }),
       speaker: Type.Array(
         Type.Object({
@@ -405,6 +406,12 @@ export function registerMemoryTools(
             "JSON array of other memories' slugs, indicating memories related to this one. Each must name an existing memory.",
         }),
       ),
+      open_thread: Type.Optional(
+        Type.String({
+          description:
+            "For an experience: the thread the moment left open, in one sentence — what a later self could pick up. Omit when nothing was left hanging.",
+        }),
+      ),
     }),
     annotations: {
       readOnlyHint: false,
@@ -431,6 +438,7 @@ export function registerMemoryTools(
         emotionalFlavour: params.emotional_flavour,
         tags: params.tags,
         links: params.links,
+        openThread: params.open_thread,
         ...(origin === undefined ? {} : { origin }),
       };
       const node = await service.add(input);
@@ -700,7 +708,7 @@ export function registerMemoryTools(
     label: "Memory Edit",
     description: [
       "Edit one canonical memory node by slug.",
-      "Bumps `last_used`; bumps `edited` only when the memory's `title`, `speaker`, or `body` changes.",
+      "Bumps `last_used`; bumps `edited` only when the memory's `title`, `speaker`, `body`, or `open_thread` changes.",
       "Supply only the fields that should change, replacing the previous value of each supplied field.",
     ].join("\n"),
     parameters: Type.Object({
@@ -719,7 +727,7 @@ export function registerMemoryTools(
       type: Type.Optional(
         Type.String({
           description:
-            "Replacement semantic category: `fact`, `preference`, `event`, or `person-note`.",
+            "Replacement semantic category: `fact`, `preference`, `event`, `person-note`, or `experience`.",
         }),
       ),
       body: Type.Optional(
@@ -762,6 +770,12 @@ export function registerMemoryTools(
             "JSON array of other memories' slugs, indicating memories related to this one. Each must name an existing memory.",
         }),
       ),
+      open_thread: Type.Optional(
+        Type.String({
+          description:
+            "Replacement open thread for an experience; an empty string clears it.",
+        }),
+      ),
       reason: Type.Optional(
         Type.String({
           description:
@@ -787,7 +801,7 @@ export function registerMemoryTools(
       // being advertised; this is where the value is actually checked.
       if (params.type !== undefined && !isMemoryType(params.type)) {
         throw new Error(
-          `Unknown memory type "${params.type}"; expected one of fact, preference, event, person-note.`,
+          `Unknown memory type "${params.type}"; expected one of fact, preference, event, person-note, experience.`,
         );
       }
       // The origin is written only if this edit turns out to be substantive;
@@ -802,6 +816,7 @@ export function registerMemoryTools(
         emotionalFlavour: params.emotional_flavour,
         tags: params.tags,
         links: params.links,
+        openThread: params.open_thread,
         reason: params.reason,
         ...(origin === undefined ? {} : { origin }),
       };
@@ -814,7 +829,7 @@ export function registerMemoryTools(
       // cannot tell without a second read, and the date is the useful half.
       const editedNote =
         edited === ""
-          ? "No substantive change (title, speaker and body are unchanged), so `edited` is unset."
+          ? "No substantive change (title, speaker, body and open_thread are unchanged), so `edited` is unset."
           : `Content last changed: ${edited}.`;
 
       return {
@@ -1074,7 +1089,7 @@ export function registerMemoryTools(
       type: Type.Optional(
         StringEnum(MEMORY_TYPES, {
           description:
-            "One memory type: fact, preference, event, person-note, or dream. Default: every type except quarantined ones (currently dream, which holds synthesized dream narratives). Name dream explicitly to list dreams.",
+            "One memory type: fact, preference, event, person-note, experience, or dream. Default: every type except quarantined ones (currently dream, which holds synthesized dream narratives). Name dream explicitly to list dreams.",
         }),
       ),
       body_chars: Type.Optional(

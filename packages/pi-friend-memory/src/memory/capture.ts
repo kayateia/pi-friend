@@ -29,9 +29,16 @@ type AgentMessage = Extract<SessionEntry, { type: "message" }>["message"];
  * `dream` is in the schema's vocabulary but is not generated from ordinary
  * conversation, so it is absent here: a candidate that arrives as a dream is
  * quarantined rather than repaired, and the retry prompt offers only these.
+ *
+ * `experience` is also absent, for a different reason: an experience is what
+ * someone was there for, written in their own voice, and a capture pass
+ * reading a transcript window is not that someone. It is written by hand
+ * through `memory_add`. A candidate typed `experience` is treated as an
+ * invalid type and offered the retry — the model mislabelled something that
+ * was really a fact.
  */
 export const CAPTURE_TYPES: readonly MemoryType[] = MEMORY_TYPES.filter(
-  (type) => !isQuarantinedMemoryType(type),
+  (type) => !isQuarantinedMemoryType(type) && type !== "experience",
 );
 
 /** One candidate produced by the auto-capture model. */

@@ -615,7 +615,7 @@ test("memory_list lists every type and its default in the parameter description"
   assert.ok(definitions.has("memory_list"));
   const type = definition.parameters.properties["type"];
   assert.deepEqual(type?.enum, MEMORY_TYPES);
-  assert.match(type?.description ?? "", /fact, preference, event, person-note, or dream/u);
+  assert.match(type?.description ?? "", /fact, preference, event, person-note, experience, or dream/u);
   assert.match(type?.description ?? "", /Default: every type except quarantined ones/u);
 });
 

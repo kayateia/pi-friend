@@ -860,7 +860,8 @@ function isMemoryType(value: string | undefined): value is MemoryType {
     value === "fact" ||
     value === "preference" ||
     value === "event" ||
-    value === "person-note"
+    value === "person-note" ||
+    value === "experience"
   );
 }
 

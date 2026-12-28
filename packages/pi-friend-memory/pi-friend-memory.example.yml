@@ -94,6 +94,19 @@ memory:
     max_age_seconds: 86400
     last_n: 8
 
+  # A third section, in the same block: experiences — moments written by hand
+  # from the inside (`type: experience`), rendered by date and never chosen by
+  # query. An experience arrives because it happened, not because this message
+  # resembles it. `max_age_seconds` and `last_n` are a union, as for recency,
+  # and `max_chars` bounds the section on its own. Experiences are kept out of
+  # the Recently pool; one already shown under Recalled is not repeated here.
+  lived_injection:
+    enabled: true
+    position: -1
+    max_chars: 1500
+    max_age_seconds: 604800
+    last_n: 5
+
   auto_capture:
     enabled: true
     every_turns: 5
