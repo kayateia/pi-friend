@@ -6,7 +6,9 @@ agent capabilities.
 ## Packages
 
 - [`pi-friend-memory`](./packages/pi-friend-memory/) — canonical Markdown memory,
-  retrieval, auto-capture, consolidation, and dreaming.
+  retrieval, auto-capture, consolidation, and dreaming. The same package can
+  declare an optional PI WEB memory browser under `piWeb.plugins`; Pi ignores
+  that key, so plain Pi installations are unaffected.
 - [`pi-friend-prompt`](./packages/pi-friend-prompt/) — configurable edits to
   Pi's generated system prompt.
 

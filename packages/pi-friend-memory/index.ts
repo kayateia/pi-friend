@@ -85,6 +85,7 @@ import {
 import { runDailySweep } from "./src/memory/sweep.ts";
 import type { SemanticSearchDependencies } from "./src/memory/service.ts";
 import { MemoryNodeService } from "./src/memory/service.ts";
+import { connectLiveBridge } from "./src/memory/live-bridge.ts";
 import { SqliteVectorIndex } from "./src/memory/vector-index.ts";
 import {
   registerMemoryCommands,
@@ -137,6 +138,49 @@ export default async function registerPiFriend(
   let backgroundSweep: Promise<void> | undefined;
   let sweepAbortController: AbortController | undefined;
   let toolPrefix = DEFAULT_MEMORY_TOOL_PREFIX;
+  // The optional PI WEB companion bridge. Its absence is the ordinary case:
+  // plain Pi has no plugin backend listening, so discovery returns undefined.
+  let liveBridgeController: AbortController | undefined;
+  let liveBridgeHandle: { close(): void } | undefined;
+
+  /** Closes any live memory browser channel for this session. */
+  const stopLiveBridge = (): void => {
+    liveBridgeController?.abort();
+    liveBridgeController = undefined;
+    liveBridgeHandle?.close();
+    liveBridgeHandle = undefined;
+  };
+
+  /**
+   * Offers this session's live memory service to the PI WEB memory browser.
+   * Not awaited by session_start: failure is silent outside PI WEB, and a slow
+   * host must not delay the session.
+   */
+  const startLiveBridge = (sessionId: string): void => {
+    stopLiveBridge();
+    const controller = new AbortController();
+    liveBridgeController = controller;
+    void connectLiveBridge({
+      events: pi.events,
+      sessionId,
+      service: () => memoryService,
+      controller,
+      reportError: (label, error) => logError(label, error),
+    })
+      .then((handle) => {
+        if (handle === undefined) return;
+        if (controller.signal.aborted) {
+          handle.close();
+          return;
+        }
+        liveBridgeHandle = handle;
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) {
+          logError("live memory bridge", error);
+        }
+      });
+  };
 
   // Tools must be registered before session_start. Load the prefix here and
   // repeat the full validation in session_start, where startup errors can be
@@ -475,6 +519,7 @@ export default async function registerPiFriend(
       if (config.enabled && (await hasUncapturedEntries(ctx, config))) {
         captureScheduler.armIdleCapture();
       }
+      startLiveBridge(ctx.sessionManager.getSessionId());
     } catch (error) {
       logError("memory initialization", error);
       const message = `pi-friend memory initialization failed: ${formatErrorChain(error)}`;
@@ -487,6 +532,7 @@ export default async function registerPiFriend(
   });
 
   pi.on("session_shutdown", async () => {
+    stopLiveBridge();
     if (backgroundSweepTimer !== undefined) {
       clearTimeout(backgroundSweepTimer);
       backgroundSweepTimer = undefined;

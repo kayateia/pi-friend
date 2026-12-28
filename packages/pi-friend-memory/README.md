@@ -17,7 +17,57 @@ Pi loads the extension from the root-level composition entry:
 ```text
 index.ts   # Pi-facing hooks, commands, and tool registrations
 src/       # Configuration, storage, and implementation modules
+web/       # PI WEB plugin (browser panel, server half, disk reader)
 ```
+
+`web/` is only loaded by PI WEB; Pi ignores the `piWeb` key in `package.json`
+and the extension's import graph stays free of pi-web.
+
+## PI WEB memory browser (optional)
+
+The package can also provide a **Memory** tab in PI WEB: search memory, browse
+canonical nodes and staging candidates, and follow links in both directions
+with a small local link graph. The plugin is declared under `piWeb.plugins` in
+`package.json` with `browserRoot: "web/browser"` and `serverModule:
+"web/server-plugin.js"`. That is the idiomatic place for a PI WEB plugin: a Pi
+package declares both entries, installing the package and enabling the web
+plugin are separate decisions, and a plain Pi installation never loads `web/`.
+
+**What runs where.**
+
+- `web/browser/` is the browser-public half: the application panel and its
+  stylesheet. It contains no secrets and no server code.
+- `web/server-plugin.js` runs in the session daemon. Disk-only operations
+  (`status`, `list`, `node`) read the memory store directly using the same
+  configuration file and layout as the extension, so browsing works with no
+  live memory session.
+- `web/live-bridge.js` keeps the duplex channels opened by hosted sessions.
+  `search` is live-only: it is relayed to the most recently connected
+  `pi-friend-memory` extension, which runs the search through its own memory
+  service (so canonical keyword, semantic and hybrid search behave exactly as
+  `memory_search` does). With no live session the panel shows a clear error
+  rather than an empty result.
+- `src/memory/live-bridge.ts` is the extension side. After `session_start` it
+  emits the inline `pi-web:companion-backend:discover` handshake (the same
+  protocol `pi-web-session-search` uses; no `@jmfederico/pi-web` import), opens
+  a `memory-host` channel when a backend answers, answers search requests over
+  it, and closes the channel on `session_shutdown`. Outside PI WEB nobody
+  answers the handshake, discovery returns `undefined`, and the extension's
+  tools and behaviour are unchanged.
+
+This first version is read-only: browsing and searching do not add, edit,
+merge or promote anything, and browser searches do not bump `last_used` or
+`use_count` (typing into a panel is exploration, not a use).
+
+**Trying it.** With the package installed as a Pi package, PI WEB discovers the
+**Memory** plugin from `package.json` and enables it by default; switch it off
+in Settings → Packages to hide the tab and stop its server half. A server-module
+change needs a session-daemon restart, then a browser reload; existing sessions
+need `/reload` to load the extension's bridge side.
+
+Run the server and extension tests with `npm test`; the panel smoke check
+borrows pi-web's DOM: `PI_WEB_ROOT=/data/home/src/pi-web node
+scripts/web-panel-smoke.js`.
 
 ## Memory storage
 
