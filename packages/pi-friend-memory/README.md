@@ -6,8 +6,9 @@ The storage foundation, strict schema, repository, memory lifecycle tools,
 keyword and semantic search, sqlite-vec indexing, RAG injection, auto-capture,
 consolidation, and dreaming are implemented.
 
-This package lives at `packages/pi-friend-memory` in the `pi-friend` npm
-workspace.
+This package lives at `packages/pi-friend-memory` in the `pi-friend` git
+monorepo. It has its own `package.json` and `package-lock.json`, so it can be
+installed or mounted on its own without the parent directory.
 
 ## Package layout
 
@@ -253,7 +254,7 @@ configuration file and accept a leading `~`, exactly like `index_paths`.
 
 ## Development
 
-From the monorepo root, install all development dependencies:
+From this package directory, install its own development dependencies:
 
 ```sh
 npm install
@@ -268,7 +269,7 @@ npm run typecheck
 Run the storage tests:
 
 ```sh
-npm test --workspace pi-friend-memory
+npm test
 ```
 
 Load the extension directly from the working tree:
